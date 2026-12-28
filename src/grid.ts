@@ -7,6 +7,7 @@ import {
   PixelationMethod,
   CellColorPicker,
   removeBackground,
+  modeBorderColor,
 } from '@xprite/pixelate'
 import { packed, type Frame } from './pixels'
 import type { Info, Preset } from './style'
@@ -64,7 +65,13 @@ function fit(im: Frame, width: number, height: number) {
 export async function resample(source: Frame, input: Info, p: Preset) {
   let im = p.background === 'edge' ? removeBackground(source) : source
   const steps: string[] = []
-  const ready = (grid: string) => ({ im, grid, steps })
+  const whiteMatte =
+    p.background === 'edge' &&
+    input.visible === source.width * source.height &&
+    modeBorderColor(source)
+      .slice(0, 3)
+      .every((v) => v >= 244)
+  const ready = (grid: string) => ({ im, grid, steps, whiteMatte })
   if (p.grid === 'original') return ready('保留原格')
   if (p.grid === 'size') {
     im = fit(im, p.width, p.height)

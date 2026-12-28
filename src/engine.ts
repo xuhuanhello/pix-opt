@@ -75,6 +75,56 @@ function trim(raw: Int32Array, w: number, hold: Uint8Array) {
   }
   return n
 }
+// An edge flood cannot reach negative space enclosed by limbs. Only clear
+// elongated, near-white pockets with dark walls on a known white matte.
+function clearGaps(raw: Int32Array, w: number, hold: Uint8Array) {
+  const seen = new Uint8Array(raw.length),
+    q = new Int32Array(raw.length),
+    h = raw.length / w
+  const white = (c: number) => c >> 16 >= 218 && ((c >> 8) & 255) >= 218 && (c & 255) >= 218
+  let cleared = 0
+  for (let i = 0; i < raw.length; i++) {
+    if (seen[i] || !white(raw[i])) continue
+    let n = 1,
+      protectedGap = false,
+      walls = 0,
+      dark = 0,
+      lo = w,
+      hi = 0,
+      top = h,
+      bottom = 0
+    seen[i] = 1
+    q[0] = i
+    for (let j = 0; j < n; j++) {
+      const k = q[j],
+        x = k % w,
+        y = (k - x) / w
+      lo = Math.min(lo, x)
+      hi = Math.max(hi, x)
+      top = Math.min(top, y)
+      bottom = Math.max(bottom, y)
+      if (hold[k]) protectedGap = true
+      for (const a of around(k, w, h)) {
+        if (white(raw[a])) {
+          if (!seen[a]) {
+            seen[a] = 1
+            q[n++] = a
+          }
+        } else {
+          walls++
+          if (raw[a] >= 0 && Math.max(raw[a] >> 16, (raw[a] >> 8) & 255, raw[a] & 255) < 90) dark++
+        }
+      }
+    }
+    const dx = hi - lo + 1,
+      dy = bottom - top + 1
+    const elongated = Math.max(dx, dy) >= (n >= 256 ? 1.4 : 1.9) * Math.min(dx, dy)
+    if (protectedGap || n < 32 || !walls || dark < walls * 0.84 || !elongated) continue
+    for (let j = 0; j < n; j++) raw[q[j]] = -1
+    cleared += n
+  }
+  return cleared
+}
 // Shade reduction is local to a connected material face. Keep both ends of its ramp.
 function faces(buf: Int32Array, w: number, p: Preset, hold: Uint8Array) {
   const h = buf.length / w,
@@ -261,6 +311,10 @@ function clean(buf: Int32Array, raw: Int32Array, w: number, p: Preset, hold: Uin
       neighbors.size === 8 &&
       !bright &&
       distance(lab(raw[start]), lab(c)) > 0.042
+    if (f === 1 && (!obvious || diagonal)) continue
+    // Background compression can look like many different hues even when
+    // they already resolved to the same material in the final palette.
+    if (p.background === 'edge' && !obvious && material(buf[start]) === material(c)) continue
     const kind = protectedPixel ? 'protected' : diagonal ? 'diagonal' : obvious ? 'outlier' : 'detail'
     const spot: Spot = { x: start % w, y: Math.floor(start / w), area: n, color: hex(buf[start]), kind }
     candidates++
@@ -321,6 +375,8 @@ export async function processImage(bytes: Buffer, settings: unknown, actions: un
     if (e.x >= w || e.y >= h) throw Error('修正坐标超出画布，请清除单图修正')
     if (e.op === 'protect') hold[e.x + e.y * w] = 1
   }
+  const gaps = cache.image.whiteMatte ? clearGaps(raw, w, hold) : 0
+  if (gaps) steps.push('清除了 ' + gaps + ' 格封闭白底。若有白色细节丢失，可在区域内标记保护。')
   const pal = paletteFor(raw, p, []),
     set = new Set(pal),
     map = match(pal, p.outline !== 'keep')

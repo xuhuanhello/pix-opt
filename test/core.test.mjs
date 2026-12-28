@@ -5,6 +5,22 @@ import { processImage } from '../plugins/pix-opt/dist/engine.mjs'
 import { image, colorAt, pixels } from './images.mjs'
 process.env.XPRITE_AC_RL_WORKER = '0'
 const native = { grid: 'original', palette: [], outline: 'keep' }
+test('white matte gap cleanup preserves lights, protected pockets and untouched originals', async () => {
+  const white = [255, 255, 255]
+  const bytes = image(48, 64, (x, y) => {
+    if (x < 3 || x > 44 || y < 3 || y > 60) return white
+    if (y >= 12 && y < 52 && ((x >= 10 && x < 15) || (x >= 26 && x < 31))) return white
+    if (x >= 20 && x < 24 && y >= 7 && y < 11) return white
+    return [42, 42, 42]
+  })
+  const p = { ...native, background: 'edge' }
+  const r = await processImage(bytes, p, [{ op: 'protect', x: 27, y: 30 }])
+  assert.equal(colorAt(r, 1, 1), null)
+  assert.equal(colorAt(r, 12, 30), null)
+  assert.equal(colorAt(r, 28, 30), '#FFFFFF')
+  assert.equal(colorAt(r, 21, 8), '#FFFFFF')
+  assert.equal(colorAt(await processImage(bytes, native), 12, 30), '#FFFFFF')
+})
 test('deterministic, max 20 including black, binary alpha, one black rim', async () => {
   const bytes = image(31, 29, (x, y) =>
     x * y === 0 || x === 30 || y === 28 ? null : [x * 8, y * 8, 225, x === 3 ? 120 : x === 4 ? 140 : 255],
