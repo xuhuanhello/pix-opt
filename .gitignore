@@ -1,0 +1,12 @@
+node_modules/
+.cache/
+.qa/
+.taste-skill/
+.env*
+*.log
+pix-opt-output/
+HANDOFF.MD
+*.local.json
+providers.json
+*.pix.json
+*.pix*.png

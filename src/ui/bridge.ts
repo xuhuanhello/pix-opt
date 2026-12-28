@@ -1,0 +1,90 @@
+import { App } from '@modelcontextprotocol/ext-apps'
+import { VERSION, type Preset, type Result, type Edit } from '../style'
+
+export type Source = { name: string; data: string }
+export type Branch = Result & { name: string; key: string }
+export type Profile = { name: string; type: string; endpoint: string; ready: boolean; model?: string }
+export type State = Partial<Result> & {
+  session: string
+  revision: number
+  settings: Preset
+  edits: Edit[]
+  source?: Source
+  ref?: Source
+  branches: Branch[]
+  profiles: Profile[]
+  config: string
+  output: string
+  warning?: string
+}
+let app: App | undefined,
+  session = ''
+const local =
+  location.protocol === 'http:' &&
+  location.hostname === '127.0.0.1' &&
+  /^\/r\/[a-f0-9]+\/$/.test(location.pathname)
+export function start(load: () => void, fail: (msg: string) => void) {
+  if (local) {
+    load()
+    return
+  }
+  const instance = (app = new App({ name: 'pix-opt', version: VERSION }, {}, { autoResize: false }))
+  instance.ontoolresult = (params) => {
+    const content = params.content?.find((c) => c.type === 'text')
+    const id =
+      params._meta?.session ?? (content?.type === 'text' ? JSON.parse(content.text)?.session : undefined)
+    if (typeof id === 'string' && session !== id) {
+      session = id
+      load()
+    }
+  }
+  instance.connect().catch((e) => fail(e.message))
+}
+export async function rpc(request: Record<string, unknown>) {
+  if (local) {
+    const res = await fetch('./rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    })
+    if (!res.headers.get('Content-Type')?.includes('application/json'))
+      throw Error('工作台连接已失效，请重新打开')
+    const data = await res.json()
+    if (!res.ok) throw Error(data.error || '操作失败')
+    return data
+  }
+  const result = await app!.callServerTool(
+    { name: 'editor_ui', arguments: { session, request } },
+    { timeout: 210000 },
+  )
+  if (result.isError) {
+    const msg = result.content.find((c) => c.type === 'text')
+    throw Error(msg?.type === 'text' ? msg.text : '操作失败')
+  }
+  return result._meta?.data as any
+}
+export function context(s: State, point?: { x: number; y: number }) {
+  if (!app) return
+  const compact = {
+    session: s.session,
+    revision: s.revision,
+    name: s.source?.name,
+    settings: s.settings,
+    edits: s.edits.length,
+    selection: point,
+    output: s.report?.output,
+  }
+  void app.updateModelContext({ content: [{ type: 'text', text: JSON.stringify(compact) }] }).catch(() => {})
+}
+export async function fileData(file: File): Promise<Source> {
+  if (file.size > 16 * 1024 * 1024) throw Error('单张文件上限 16 MiB')
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+  return { name: file.name, data }
+}
+export const url = (data?: string) =>
+  'data:image/' + (data?.startsWith('/9j') ? 'jpeg' : 'png') + ';base64,' + data

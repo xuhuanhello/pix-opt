@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pix-opt",
+  "version": "0.1.0",
+  "description": "Local pixel-art refinement, shared palettes, outlines and multi-model comparison for Codex.",
+  "author": {
+    "name": "xuhuanhello"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Pix Opt",
+        "shortDescription": "像素图整理、限色与多模型对比",
+        "longDescription": "在本机恢复像素网格、整理结构线与杂点，按类别共享色卡。可选对比其他模型的结果。",
+        "developerName": "xuhuanhello",
+        "category": "Productivity",
+        "brandColor": "#F3AE3D",
+        "capabilities": [
+          "Interactive",
+          "Write",
+          "Read"
+        ],
+        "defaultPrompt": "打开 Pix Opt 像素工作台，在右侧预览当前图片。"
+      }
+    }
+  }
+}

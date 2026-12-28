@@ -1,0 +1,15 @@
+[
+  {
+    "name": "local-sd",
+    "type": "a1111",
+    "endpoint": "http://127.0.0.1:7860/sdapi/v1/img2img",
+    "strength": 0.28
+  },
+  {
+    "name": "image-edit",
+    "type": "openai",
+    "endpoint": "https://api.openai.com/v1/images/edits",
+    "model": "replace-with-your-image-edit-model-id",
+    "keyEnv": "PIX_OPT_EDIT_KEY"
+  }
+]
