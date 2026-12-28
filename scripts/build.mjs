@@ -82,6 +82,7 @@ if (!process.argv.includes('--core') && !process.argv.includes('--backend')) {
   )
   let notices =
     'Third party licenses\nXprite grid-ac-rl-consensus.js is adapted for Node file URL handling on Windows.\n'
+  notices += 'Provider controls adapted from github.com/tombcato/ai-selector. See licenses/ai-selector-MIT.txt.\n'
   for (const mod of [...modules].sort()) {
     const meta = JSON.parse(await read(mod + '/package.json'))
     const files = (await readdir(mod)).filter((x) => /^licen[cs]e(?:\.(?:txt|md))?$/i.test(x))

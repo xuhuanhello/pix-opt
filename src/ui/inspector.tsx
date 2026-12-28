@@ -10,6 +10,7 @@ import {
   Import,
   Plus,
   Minus,
+  Settings2,
   RefreshCcw,
   ArrowUpRight,
   LocateFixed,
@@ -106,6 +107,7 @@ function NumberField({
 }
 type Props = {
   state: State
+  preview: ReactNode
   report?: Report
   color: string
   setColor: (c: string) => void
@@ -116,12 +118,15 @@ type Props = {
   busy: boolean
   model: boolean
   resetModel: () => void
-  refresh: () => void
+  settings: () => void
+  choice: string
+  setChoice: (name: string) => void
   notify: (s: string) => void
 }
 export default function Inspector({
   state,
   report,
+  preview,
   color,
   setColor,
   change,
@@ -131,15 +136,16 @@ export default function Inspector({
   busy,
   model,
   resetModel,
-  refresh,
+  settings,
+  choice,
+  setChoice,
   notify,
 }: Props) {
   const [tab, choose] = useState('style'),
     [save, saving] = useState(false),
     [name, rename] = useState(''),
     [collapsed, collapse] = useState(false)
-  const [choice, setChoice] = useState(''),
-    [prompt, promptChange] = useState(
+  const [prompt, promptChange] = useState(
       '整理成清晰的像素美术，保持角色原姿态、构图和配色。外轮廓一格，保护眼睛和图案。',
     ),
     [confirm, setConfirm] = useState(false)
@@ -153,7 +159,7 @@ export default function Inspector({
   const options = styles.some((s) => s.name === p.name) ? styles : [...styles, p]
   useEffect(() => {
     setConfirm(false)
-  }, [choice, prompt, state.revision])
+  }, [choice, prompt, state.revision, profile?.version, tab])
   const items = report?.spots.filter((s) => filter === 'all' || s.kind === filter) || []
   function reset() {
     change({ ...defaults }, true)
@@ -184,7 +190,7 @@ export default function Inspector({
           <ChevronDown />
         </button>
       </nav>
-      <div className="scroll" key={tab}>
+      <div className="scroll" key={tab === 'api' ? tab + state.branches.length : tab}>
         {tab === 'style' &&
           (model ? (
             <div className="group">
@@ -555,75 +561,91 @@ export default function Inspector({
             <p className="group">请先选择图片</p>
           ))}
         {tab === 'api' && (
-          <Group title="模型对比">
-            <p>将原图交给选定模型，再按当前画布与色卡整理。可保留 5 份结果，修改预设或原图后清空。</p>
-            {profile && (
-              <>
-                <select
-                  aria-label="选择模型"
-                  value={profile.name}
-                  onChange={(e) => setChoice(e.target.value)}
-                >
-                  {state.profiles.map((p) => (
-                    <option key={p.name}>{p.name}</option>
-                  ))}
-                </select>
-                <p>
-                  {profile.model || profile.type}
-                  <br />
-                  {profile.endpoint}
-                </p>
-                <textarea
-                  aria-label="提示词"
-                  value={prompt}
-                  maxLength={4000}
-                  onChange={(e) => promptChange(e.target.value)}
-                />
-                {!profile.ready && <p>环境变量尚未设置，配置后重启服务。</p>}
-                {confirm ? (
-                  <div className="confirm">
-                    <p>
-                      将发送 {state.source?.name} 和提示词至 {profile.endpoint}。服务商可能收费。
-                    </p>
-                    <div className="pair">
-                      <button onClick={() => setConfirm(false)}>
-                        <X />
-                        取消
-                      </button>
-                      <button
-                        className="primary"
-                        disabled={busy}
-                        onClick={() => {
-                          setConfirm(false)
-                          compare(profile, prompt)
-                        }}
-                      >
-                        确认发送
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    className="primary wide"
-                    disabled={!state.source || !profile.ready || !prompt.trim() || busy}
-                    onClick={() => setConfirm(true)}
+          <>
+            <section className="group preview-box">{preview}</section>
+            <Group title="模型生成">
+              {state.warning && <p>{state.warning}</p>}
+              <div className={profile ? 'provider-line' : ''}>
+                {profile && (
+                  <select
+                    aria-label="选择模型"
+                    value={profile.name}
+                    onChange={(e) => setChoice(e.target.value)}
                   >
-                    生成对比图
-                    <ArrowUpRight />
-                  </button>
+                    {state.profiles.map((p) => (
+                      <option key={p.name}>{p.name}</option>
+                    ))}
+                  </select>
                 )}
-              </>
-            )}
-            <p>
-              {state.warning ||
-                (!profile ? '尚未配置模型。支持 OpenAI 图像编辑与 Stable Diffusion WebUI。' : '配置文件')}
-            </p>
-            <code>{state.config}</code>
-            <button className="outline" onClick={refresh} disabled={busy}>
-              <RefreshCcw />
-              刷新配置
-            </button>
-          </Group>
+                <button
+                  className={profile ? '' : 'outline manage'}
+                  title={profile ? '管理提供商' : '添加提供商'}
+                  aria-label={profile ? '管理提供商' : '添加提供商'}
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirm(false)
+                    settings()
+                  }}
+                >
+                  <Settings2 />
+                  {profile ? '管理' : '添加提供商'}
+                </button>
+              </div>
+              {profile && (
+                <>
+                  <p className="model-id" title={profile.endpoint}>
+                    {profile.model || profile.type} · {new URL(profile.endpoint).host}
+                  </p>
+                  <textarea
+                    aria-label="提示词"
+                    value={prompt}
+                    maxLength={4000}
+                    onChange={(e) => promptChange(e.target.value)}
+                  />
+                  {!profile.ready && <p>凭据不可用，请打开提供商设置。</p>}
+                  {confirm ? (
+                    <div className="confirm">
+                      <p>
+                        将发送 {state.source?.name} 和提示词至 {profile.endpoint}。服务商可能收费。
+                      </p>
+                      <div className="pair">
+                        <button onClick={() => setConfirm(false)}>
+                          <X />
+                          取消
+                        </button>
+                        <button
+                          className="primary"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirm(false)
+                            compare(profile, prompt)
+                          }}
+                        >
+                          确认发送
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      className="primary wide"
+                      disabled={
+                        !state.source ||
+                        !profile.ready ||
+                        !prompt.trim() ||
+                        busy ||
+                        state.branches.length >= 5
+                      }
+                      onClick={() => setConfirm(true)}
+                    >
+                      {state.branches.length >= 5 ? '本轮已生成 5 份' : '生成对比图'}
+                      <ArrowUpRight />
+                    </button>
+                  )}
+                </>
+              )}
+              {state.branches.length > 0 && <p>修改原图、笔触或预设前请先导出。</p>}
+            </Group>
+          </>
         )}
       </div>
     </aside>

@@ -120,6 +120,7 @@ async function main() {
       consent: true,
       provider: v.provider,
       endpoint: target.endpoint,
+      profileVersion: target.version,
       prompt: v.prompt,
     })
     print({

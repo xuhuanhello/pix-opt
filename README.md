@@ -29,8 +29,15 @@ node plugins/pix-opt/dist/cli.mjs serve robot.png --reference approved.png
 
 1. **导入** PNG 或 JPEG，可多选。自动采样优先识别完整的整数重复块，再对高色数或软边图检测格线。已有像素稿可选“保留原格”。插画可指定尺寸，按比例居中留透明边。白底图可试“边缘去底”。
 2. **定风格**。机甲预设使用 14 色，黑色外缘、深灰金属和深棕装甲。冷灰内线预设保留 `#17171D`。新类别选择“从图片提色”，调整、锁色、保存类别预设，再给同类使用。支持 JSON 预设、每行一个色值的 HEX 和 GIMP GPL。
-3. **核对结构**。预览中可拖动分隔线、按空格平移，在 1× 与 8× 间切换。左侧工具可取色、补线、擦除、对相连同色做填充或清除、标记保护。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。点击疑点定位。检查页单列可见色、半透明、外缘缺黑、纯黑实心块和孤点。参考图同尺寸时，单独统计透明范围差异和重叠区 RGB 差异。
+3. **核对结构**。左侧工具可取色、补线、擦除、对相连同色做填充或清除、标记保护。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。点击疑点定位。检查页单列可见色、半透明、外缘缺黑、纯黑实心块和孤点。参考图同尺寸时，单独统计透明范围差异和重叠区 RGB 差异。
 4. **导出副本**。输出 PNG 和同名 JSON 报告，重名自动编号。报告含源文件名、输入输出哈希、预设、单图修正、疑点坐标和指标。批量按钮按当前结果锁定的色卡逐张处理，跳过单图笔触。切换原图、尺寸或预设前请先保存所需结果。刷新可重新连接仍在运行的任务，撤销栈存在页面内存，服务退出后预览会失效。
+
+### 对比与缩放
+
+- **滑动对比**。顶部蓝色标明对照图，金色标明导出结果。点中间的双箭头可交换左右位置，导出目标不变。可单看任一层。拖动分隔线，双击居中。分隔线获得焦点后，用左右键微调，Shift 加速，Enter 居中。
+- **并排查看**。在“模型”页点击双图预览。两边同步缩放和平移，可以换对照图、换结果、交换左右。点“在画布中对比”带回当前组合。未配置提供商时也能对比本地稿与原图或参考图。
+- **缩放**。按钮与滚轮在 1× 至 40× 间逐级缩放。点“适应窗口”可按空余空间显示整张图，包括低于 1× 的预览。按住空格拖动画布。对比时选画笔会切换至可编辑的本地结果，模型结果只读。
+- **查看透明区域**。点击当前底色色样，在棋盘格、浅色和深色之间选择。网格只在 4× 及以上显示，低于 4× 时点击开启会放大到 4×。底色、网格和分隔线都不会写入 PNG。
 
 ### 处理边界
 
@@ -64,14 +71,21 @@ node plugins/pix-opt/dist/cli.mjs batch ./input --preset ./presets/robots.pix.js
 
 ## 可选模型对比
 
-默认不连接图像服务。将 [示例配置](plugins/pix-opt/providers.example.json) 复制到用户主目录下的 `.pix-opt/providers.json`，只保留自己信任的服务，按供应商配置完整地址和模型 ID。点击模型页的“刷新配置”。只支持 HTTPS 或本机 HTTP，地址不得含凭证和查询参数。密钥从启动进程的环境变量读取，名称采用 `PIX_OPT_*_KEY`。设置环境变量后重启对应的服务进程。不要把密钥放到仓库或提示词里。
+从顶栏 **设置** 或 **模型 → 添加提供商** 进入。填写显示名称，选择接口协议，输入基础地址或完整端点，核对请求地址。选择鉴权方式，填写模型 ID 或点击“读取模型”从指定服务查询，再“保存并选用”。每个配置对应一个模型，同一服务可添加多份配置。请确认模型能接收图片并返回图片。
+
+配置保存在 `~/.pix-opt/providers.json`，兼容原有 [示例配置](plugins/pix-opt/providers.example.json)。支持 HTTPS 或本机 HTTP，地址不得含凭证、查询参数或片段。只添加信任的服务。默认不联系外部模型，保存配置不会发送图片。“读取模型”向同一服务发送带鉴权的列表请求。
+
+密钥默认仅保留在当前服务进程。Windows 可以选当前用户加密保存，密文存放于配置目录的 `keys` 下。跨进程使用或自动化可选环境变量 `PIX_OPT_*_KEY`，设置后重启服务。更换协议或地址时需重新指定凭据。不要把密钥放到仓库或提示词里。
 
 | 配置类型 | 请求和返回 |
 | --- | --- |
 | `openai` | [图像编辑格式](https://developers.openai.com/api/reference/resources/images/methods/edit/)，multipart 发送 image、prompt、model、n，读取 data[0].b64_json |
+| `openrouter` | [OpenRouter Images](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)，使用支持 input_references 的模型，读取 data[0].b64_json |
+| `chat` | 支持图像输出的 Chat Completions 兼容接口，读取 choices[0].message.images[0].image_url.url 中的 base64 图片 |
+| `gemini` | [Gemini generateContent](https://ai.google.dev/api/generate-content)，完整端点使用 `/models/{model}:generateContent`，通过 inlineData 交换图片 |
 | `a1111` | [Stable Diffusion WebUI API](https://github.com/AUTOMATIC1111/stable-diffusion-webui/wiki/API)，启用 API 后向 /sdapi/v1/img2img 发送 init_images 和 denoising_strength，读取 images[0] |
 
-在“模型”里选择配置，输入提示词，核对地址再确认发送。每次只发当前原图的重新编码副本、提示词与模型参数。每个任务最多保留五次对比。返回图片用本地结果的尺寸与同一色卡再处理。可从画布顶部切换结果、与本地稿或参考图对比、单独导出。切换素材或更改本地处理将清空对比结果。
+在“模型”里选择配置，输入提示词，核对地址再确认发送。每次只发当前原图的重新编码副本、提示词与模型参数。每个任务最多保留五次对比。返回图片用本地结果的尺寸与同一色卡再处理。可从缩略图列表或画布顶部切换结果、与本地稿或其他版本对比、单独导出。换参考图会保留结果。切换原图或更改本地处理会清空模型结果。
 
 ```sh
 node plugins/pix-opt/dist/cli.mjs providers
@@ -89,4 +103,6 @@ npm ci
 npm test
 ```
 
-源码位于 [src](src)，[构建脚本](scripts/build.mjs) 生成可分发的插件目录。修改后同时提交构建产物。测试覆盖像素规则、CLI、MCP 会话同步、回环服务和两个模型协议的本地模拟。测试不消耗真实模型额度。第三方代码包含 [Xprite](https://www.npmjs.com/package/@xprite/pixelate) 的网格和采样实现，详见 [第三方许可](plugins/pix-opt/THIRD_PARTY.txt)、[算法声明](plugins/pix-opt/NOTICE.md) 和 [字体许可](plugins/pix-opt/OFL.txt)。
+源码位于 [src](src)，[构建脚本](scripts/build.mjs) 生成可分发的插件目录。修改后同时提交构建产物。测试覆盖像素规则、CLI、MCP 会话同步、回环服务、缩放与图层选择和五种接口的本地模拟。测试不消耗真实模型额度。
+
+提供商、地址、认证和模型选择控件改编自 [AI Selector](https://github.com/tombcato/ai-selector/tree/206f90fb4cdfff17b540d7c978921f4abb35796f/packages/react/src)，保留 [MIT 许可](plugins/pix-opt/licenses/ai-selector-MIT.txt)。网格和采样使用 [Xprite](https://www.npmjs.com/package/@xprite/pixelate)。另见 [第三方许可](plugins/pix-opt/THIRD_PARTY.txt)、[算法声明](plugins/pix-opt/NOTICE.md) 和 [字体许可](plugins/pix-opt/OFL.txt)。

@@ -1,9 +1,14 @@
 import { App } from '@modelcontextprotocol/ext-apps'
 import { VERSION, type Preset, type Result, type Edit } from '../style'
+import type { ProfileDraft } from '../protocol'
 
 export type Source = { name: string; data: string }
 export type Branch = Result & { name: string; key: string }
-export type Profile = { name: string; type: string; endpoint: string; ready: boolean; model?: string }
+export type Profile = ProfileDraft & {
+  ready: boolean
+  version: string
+  auth: 'env' | 'windows' | 'none' | 'session'
+}
 export type State = Partial<Result> & {
   session: string
   revision: number
@@ -59,7 +64,11 @@ export async function rpc(request: Record<string, unknown>) {
   )
   if (result.isError) {
     const msg = result.content.find((c) => c.type === 'text')
-    throw Error(msg?.type === 'text' ? msg.text : '操作失败')
+    let error = msg?.type === 'text' ? msg.text : '操作失败'
+    try {
+      error = JSON.parse(error).error || error
+    } catch {}
+    throw Error(error)
   }
   return result._meta?.data as any
 }

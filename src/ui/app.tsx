@@ -5,14 +5,16 @@ import {
   Undo2,
   Redo2,
   Download,
-  ImagePlus,
+  Settings2,
   X,
   Layers,
   RefreshCcw,
   LoaderCircle,
 } from 'lucide-react'
 import { type Edit, type Preset, type Result } from '../style'
-import { Stage, type Point } from './stage'
+import { PreviewPanel } from './comparison'
+import ProviderSettings from './settings'
+import { Stage, type Point, type View } from './stage'
 import Inspector from './inspector'
 import { start, rpc, context, fileData, type Profile, type Source, type State } from './bridge'
 
@@ -28,6 +30,11 @@ function Workbench() {
     [branch, switchTo] = useState(''),
     [queue, files] = useState<File[]>([])
   const [over, hover] = useState(false)
+  const [view, setView] = useState<View>('after')
+  const [bg, setBg] = useState(0),
+    [swapped, swap] = useState(false)
+  const [settingsOpen, showSettings] = useState(false)
+  const [choice, setChoice] = useState('')
   const picker = useRef<HTMLInputElement>(null),
     refFile = useRef<HTMLInputElement>(null)
   const past = useRef<Step[]>([]),
@@ -70,7 +77,8 @@ function Workbench() {
       if (rev.current !== s.revision) {
         clear()
         files([])
-        source('original')
+        source(s.ref ? 'ref' : 'original')
+        setView(s.ref ? 'split' : 'after')
       }
       assign(s)
     })
@@ -97,6 +105,7 @@ function Workbench() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (
+        !document.querySelector('dialog[open]') &&
         (e.ctrlKey || e.metaKey) &&
         e.key.toLowerCase() === 'z' &&
         !/INPUT|TEXTAREA/.test((e.target as HTMLElement).tagName)
@@ -112,7 +121,7 @@ function Workbench() {
     const d = await rpc({ op: 'render', revision: state!.revision, ...step, ...extra })
     assign({ ...state!, ...d, ...extra, branches: [] })
     switchTo('')
-    if (side === 'local') source('original')
+    if (!['original', 'ref'].includes(side)) source(state!.ref ? 'ref' : 'original')
   }
   const step = (): Step => ({ settings: state!.settings, edits: state!.edits })
   function edit(p: Partial<Preset>, reset = false, stroke: Edit[] = []) {
@@ -140,13 +149,25 @@ function Workbench() {
     void task('读取中', async () => {
       const file = await fileData(list[0])
       if (ref) {
-        await render(step(), { ref: file })
+        const data = await rpc({ op: 'reference', revision: state.revision, ref: file })
+        assign({
+          ...state,
+          revision: data.revision,
+          report: data.report,
+          ref: file,
+          branches: state.branches.map((b, i) => ({
+            ...b,
+            report: { ...b.report, comparison: data.comparisons[i] },
+          })),
+        })
         source('ref')
+        setView('split')
       } else {
         await render({ settings: state.settings, edits: [] }, { source: file, ref: null })
         if (!keep) files(list)
         clear()
         source('original')
+        setView('after')
       }
     })
   }
@@ -189,12 +210,15 @@ function Workbench() {
         revision: state!.revision,
         provider: profile.name,
         endpoint: profile.endpoint,
+        profileVersion: profile.version,
         prompt,
         consent: true,
       })
       set({ ...state!, branches: [...state!.branches, b] })
       switchTo(b.key)
       source('local')
+      swap(false)
+      setView('split')
     })
   }
   if (!state)
@@ -211,7 +235,8 @@ function Workbench() {
   const load = () => picker.current?.click()
   const back = () => {
     switchTo('')
-    source('original')
+    if (side === 'local') source(state.ref ? 'ref' : 'original')
+    setView('after')
   }
   return (
     <main
@@ -225,7 +250,7 @@ function Workbench() {
       onDrop={(e) => {
         e.preventDefault()
         hover(false)
-        open([...e.dataTransfer.files])
+        if (!document.querySelector('dialog[open]')) open([...e.dataTransfer.files])
       }}
     >
       <input
@@ -293,6 +318,15 @@ function Workbench() {
         >
           <Redo2 />
         </button>
+        <button
+          aria-label="设置"
+          title="设置 · 提供商与模型"
+          onClick={() => showSettings(true)}
+          disabled={!!busy}
+        >
+          <Settings2 />
+          <span>设置</span>
+        </button>
         <em />
         {queue.length > 1 && (
           <button disabled={!!busy || !result} onClick={batch} title="按当前色卡批处理，不含单图修正">
@@ -302,54 +336,31 @@ function Workbench() {
         )}
         <button
           className="primary ts-button"
-          title={'导出到 ' + state.output}
+          title={'导出' + (current?.name || '本地整理') + '到 ' + state.output}
           disabled={!!busy || !result}
           onClick={save}
         >
           <Download />
-          导出<span> PNG</span>
+          导出<span>结果</span>
         </button>
       </header>
       <div className="desk">
         <div className="working">
-          <div className="bar">
-            <span>对照</span>
-            <select value={side} aria-label="对照图" onChange={(e) => source(e.target.value)}>
-              <option value="original">{state.source?.name || '原图'}</option>
-              {state.ref && <option value="ref">{state.ref.name}</option>}
-              {current && <option value="local">本地整理</option>}
-            </select>
-            <button
-              title="加载参考图"
-              aria-label="加载参考图"
-              disabled={!result || !!busy}
-              onClick={() => refFile.current?.click()}
-            >
-              <ImagePlus />
-            </button>
-            <div className="spacer" />
-            <i className="dot" />
-            {state.branches.length ? (
-              <select
-                value={branch}
-                aria-label="结果版本"
-                onChange={(e) => {
-                  if (e.target.value) switchTo(e.target.value)
-                  else back()
-                }}
-              >
-                <option value="">本地整理</option>
-                {state.branches.map((b, i) => (
-                  <option key={b.key} value={b.key}>
-                    {b.name} · {i + 1}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <strong>本地整理</strong>
-            )}
-          </div>
           <Stage
+            bg={bg}
+            setBg={setBg}
+            swapped={swapped}
+            swap={swap}
+            view={view}
+            setView={setView}
+            chooseSource={source}
+            chooseResult={(key) => {
+              if (key === side || (!key && side === 'local')) source(branch || 'local')
+              switchTo(key)
+              if (view === 'before') setView('split')
+            }}
+            resultKey={branch}
+            loadReference={() => refFile.current?.click()}
             state={state}
             result={result}
             source={side}
@@ -389,6 +400,21 @@ function Workbench() {
         </div>
         <Inspector
           state={state}
+          preview={
+            <PreviewPanel
+              state={state}
+              bg={bg}
+              setBg={setBg}
+              load={load}
+              pair={{ a: side, b: branch || 'local', reverse: swapped }}
+              apply={({ a, b, reverse }) => {
+                source(a)
+                switchTo(b === 'local' ? '' : b)
+                swap(reverse)
+                setView('split')
+              }}
+            />
+          }
           report={r}
           color={color}
           setColor={pick}
@@ -404,10 +430,22 @@ function Workbench() {
           busy={!!busy}
           model={!!current}
           resetModel={back}
-          refresh={sync}
+          choice={choice}
+          setChoice={setChoice}
+          settings={() => showSettings(true)}
           notify={notify}
         />
       </div>
+      {settingsOpen && (
+        <ProviderSettings
+          selected={choice}
+          close={() => showSettings(false)}
+          onChange={(profiles, name) => {
+            set((s) => s && { ...s, profiles, warning: '' })
+            setChoice(name)
+          }}
+        />
+      )}
       {over && <div className="drop">松开以导入图片</div>}
       {toast && (
         <div role="status" className="toast float">

@@ -196,3 +196,118 @@ test('two providers via loopback only, consent gates, no key exposure or retry',
   assert.equal(seen.length, 3)
   assert.ok((await readdir(dir)).some((f) => f.endsWith('.json')))
 })
+
+test('provider settings round trip, stale writes, key binding, listing and image protocols', async (t) => {
+  const seen = []
+  const server = createServer(async (req, res) => {
+    const parts = []
+    for await (const chunk of req) parts.push(chunk)
+    const payload = parts.length ? JSON.parse(Buffer.concat(parts).toString('utf8')) : null
+    seen.push({
+      path: req.url,
+      method: req.method,
+      payload,
+      key: req.headers['x-goog-api-key'] || req.headers.authorization,
+    })
+    const data = sample.toString('base64')
+    const reply =
+      req.method === 'GET'
+        ? req.url === '/v1beta/models'
+          ? { models: [{ name: 'models/test-image' }] }
+          : req.url === '/sdapi/v1/sd-models'
+            ? [{ title: 'test-image' }]
+            : { data: [{ id: 'test-image' }] }
+        : req.url.endsWith(':generateContent')
+          ? { candidates: [{ content: { parts: [{ text: 'ok' }, { inlineData: { data } }] } }] }
+          : req.url.endsWith('completions')
+            ? {
+                choices: [{ message: { images: [{ image_url: { url: 'data:image/png;base64,' + data } }] } }],
+              }
+            : { data: [{ b64_json: data }] }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply))
+  })
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const host = 'http://127.0.0.1:' + server.address().port
+  const { invoke, call } = await mcp(t)
+  const { session, revision } = await invoke('show_editor', { input: file })
+  async function ui(op, input = {}, extra = {}) {
+    const r = await call('editor_ui', { session, request: { op, input, revision, ...extra } })
+    if (r.isError) throw Error(r.content[0].text)
+    assert.doesNotMatch(JSON.stringify(r), /secret-test|fixture-value/)
+    return r._meta.data
+  }
+  let prefs = await ui('preferences')
+  const initial = prefs.stamp
+  for (const [type, path, list] of [
+    ['openai', '/v1/images/edits', '/v1/models'],
+    ['a1111', '/sdapi/v1/img2img', '/sdapi/v1/sd-models'],
+    ['gemini', '/v1beta/models/{model}:generateContent', '/v1beta/models'],
+    ['openrouter', '/api/v1/images', '/api/v1/images/models'],
+    ['chat', '/v1/chat/completions', '/v1/models'],
+  ]) {
+    const profile = { name: 'saved-' + type, endpoint: host + path, type, model: 'test-image' }
+    const input = { profile, stamp: prefs.stamp, auth: 'session', secret: 'secret-test' }
+    const count = seen.length
+    prefs = await ui('saveProvider', input)
+    assert.equal(seen.length, count)
+    assert.equal(prefs.profiles.at(-1).ready, true)
+    await assert.rejects(ui('saveProvider', input))
+    const saved = { old: profile.name, profile, stamp: prefs.stamp, auth: 'keep' }
+    await assert.rejects(
+      ui('discover', { ...saved, profile: { ...profile, endpoint: host + '/custom' + path } }),
+    )
+    assert.deepEqual((await ui('discover', saved)).models, ['test-image'])
+    const req = seen.at(-1)
+    assert.equal(req.method, 'GET')
+    assert.equal(req.payload, null)
+    assert.equal(req.path, list)
+    assert.equal(req.key, type === 'gemini' ? 'secret-test' : 'Bearer secret-test')
+    if (type === 'openai' || type === 'a1111') continue
+    const job = { consent: true, provider: profile.name, endpoint: profile.endpoint, prompt: 'preserve eyes' }
+    await assert.rejects(ui('compare', {}, { ...job, profileVersion: 'stale' }))
+    const branch = await ui('compare', {}, { ...job, profileVersion: prefs.profiles.at(-1).version })
+    assert.equal(branch.report.output.width, 28)
+    const last = seen.at(-1)
+    assert.equal(last.path, path.replace('{model}', profile.model))
+    if (type === 'gemini') assert.ok(last.payload.contents[0].parts[1].inlineData.data)
+    if (type === 'chat') assert.ok(last.payload.messages[0].content[1].image_url.url)
+    if (type === 'openrouter') assert.ok(last.payload.input_references[0].image_url.url)
+  }
+  const changed = await ui('reference', {}, { ref: { name: 'new.png', data: sample.toString('base64') } })
+  assert.equal(changed.comparisons.length, 3)
+  assert.equal((await ui('init')).branches.length, 3)
+  const path = join(root, 'providers.json')
+  assert.doesNotMatch(await readFile(path, 'utf8'), /secret-test|fixture-value/)
+  await assert.rejects(ui('removeProvider', { old: 'saved-openai', stamp: initial }))
+  prefs = await ui('removeProvider', { old: 'saved-openai', stamp: prefs.stamp })
+  assert.ok(!prefs.profiles.some((x) => x.name === 'saved-openai'))
+  const profile = { type: 'a1111', endpoint: host + '/sdapi/v1/img2img', name: 'new name', strength: 0.46 }
+  prefs = await ui('saveProvider', { old: 'saved-a1111', profile, stamp: prefs.stamp, auth: 'none' })
+  assert.equal(prefs.profiles.find((x) => x.name === 'new name').strength, 0.46)
+  assert.equal((await read(path)).find((x) => x.name === 'edit').keyEnv, 'PIX_OPT_TEST_KEY')
+  if (process.platform === 'win32') {
+    prefs = await ui('saveProvider', {
+      profile: { ...profile, name: 'DPAPI' },
+      stamp: prefs.stamp,
+      auth: 'windows',
+      secret: 'secret-test',
+    })
+    const { call: next, invoke: service } = await mcp(t)
+    const opened = await service('show_editor')
+    const lookup = await next('editor_ui', {
+      session: opened.session,
+      request: {
+        op: 'discover',
+        input: { old: 'DPAPI', stamp: prefs.stamp, profile: { ...profile, name: 'DPAPI' }, auth: 'keep' },
+      },
+    })
+    assert.equal(lookup._meta?.data?.models?.[0], 'test-image', lookup.content[0]?.text)
+    assert.equal(seen.at(-1).key, 'Bearer secret-test')
+    await ui('removeProvider', { old: 'DPAPI', stamp: prefs.stamp })
+    assert.deepEqual(await readdir(join(root, 'keys')), [])
+  }
+})

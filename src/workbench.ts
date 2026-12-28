@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { checkImage, exportDir, input, run, save, savePreset, workdir } from './jobs'
-import { compare, configPath, publicProviders } from './providers'
+import { compare, configPath, publicProviders, preferences, writeProvider, discover } from './providers'
 import { defaults, presetSchema, editSchema, type Edit, type Preset, type Result } from './style'
 import { decode, packed } from './pixels'
 
@@ -12,9 +12,8 @@ export const html = () => readFile(new URL('./ui.html', import.meta.url), 'utf8'
 type Picture = { bytes: Buffer; name: string }
 const picture = async (path: string) => ({ bytes: await input(path), name: basename(path) })
 const encodePicture = (p?: Picture) => p && { name: p.name, data: p.bytes.toString('base64') }
-function measure(result: Result, ref: Picture) {
-  const a = decode(ref.bytes),
-    b = decode(Buffer.from(result.png, 'base64'))
+function measure(result: Result, ref: Picture, a = decode(ref.bytes)) {
+  const b = decode(Buffer.from(result.png, 'base64'))
   const sameSize = a.width === b.width && a.height === b.height
   if (!sameSize) {
     result.report.comparison = { name: ref.name, sameSize }
@@ -150,6 +149,17 @@ export class Session {
   async rpc(data: any) {
     const d = z.object({ op: z.string(), revision: z.number().int().optional() }).passthrough().parse(data)
     if (d.op === 'version') return { revision: this.revision }
+    if (['preferences', 'saveProvider', 'removeProvider', 'discover'].includes(d.op)) {
+      try {
+        if (d.op === 'preferences') return await preferences()
+        if (d.op === 'discover') return await discover(d.input)
+        return await writeProvider(d.input, d.op === 'removeProvider')
+      } catch (err) {
+        if (err instanceof z.ZodError) throw Error(err.issues[0]?.message || '配置格式错误')
+        if (err instanceof SyntaxError) throw Error('本地配置无法解析，已保留原文件')
+        throw err
+      }
+    }
     if (d.op === 'init') {
       let profiles: Awaited<ReturnType<typeof publicProviders>> = [],
         warning = ''
@@ -162,6 +172,20 @@ export class Session {
     }
     const v = z.number().int().parse(d.revision)
     this.check(v)
+    if (d.op === 'reference') {
+      if (!this.result) throw Error('请先选择图片')
+      const ref = upload(d.ref)
+      const pixels = decode(ref.bytes)
+      measure(this.result, ref, pixels)
+      for (const branch of this.comparisons.values()) measure(branch.result, ref, pixels)
+      this.reference = ref
+      this.revision++
+      return {
+        revision: this.revision,
+        report: this.result.report,
+        comparisons: [...this.comparisons.values()].map((b) => b.result.report.comparison),
+      }
+    }
     if (d.op === 'render') {
       const ref = d.ref ? upload(d.ref) : d.ref === null ? null : this.reference
       await this.update(v, d.settings, d.edits ?? this.edits, d.source ? upload(d.source) : this.source, ref)
@@ -199,6 +223,7 @@ export class Session {
           z.string().parse(d.endpoint),
           this.source.bytes,
           z.string().parse(d.prompt),
+          z.string().optional().parse(d.profileVersion),
         )
         this.check(v)
         const result = await run(bytes, target)

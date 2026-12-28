@@ -1,5 +1,6 @@
 Third party licenses
 Xprite grid-ac-rl-consensus.js is adapted for Node file URL handling on Windows.
+Provider controls adapted from github.com/tombcato/ai-selector. See licenses/ai-selector-MIT.txt.
 
 
 @modelcontextprotocol/ext-apps 1.7.5
