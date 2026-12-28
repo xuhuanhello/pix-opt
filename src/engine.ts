@@ -348,7 +348,9 @@ function paint(buf: Int32Array, w: number, edits: Edit[], pal: number[]) {
     }
   }
 }
-let cache: { key: string; image: Awaited<ReturnType<typeof resample>>; meta: Report['input'] } | undefined
+// A canvas switches between pictures, so keep the last few sampled grids.
+type Sampled = { image: Awaited<ReturnType<typeof resample>>; meta: Report['input'] }
+const grids = new Map<string, Sampled>()
 export async function processImage(bytes: Buffer, settings: unknown, actions: unknown = []) {
   const p = presetSchema.parse(settings),
     edits = editSchema.array().max(20000).parse(actions)
@@ -357,12 +359,16 @@ export async function processImage(bytes: Buffer, settings: unknown, actions: un
     .update(bytes)
     .update(JSON.stringify([p.background, p.grid, p.width, p.height]))
     .digest('hex')
-  if (cache?.key !== key) {
+  let cache = grids.get(key)
+  if (!cache) {
     const src = decode(bytes),
       meta = info(src)
     if (!meta.visible) throw Error('图片完全透明')
-    cache = { key, image: await resample(src, meta, p), meta }
+    cache = { image: await resample(src, meta, p), meta }
   }
+  grids.delete(key)
+  grids.set(key, cache)
+  if (grids.size > 6) grids.delete(grids.keys().next().value!)
   const { im, grid } = cache.image,
     { width: w, height: h } = im,
     steps = [...cache.image.steps]

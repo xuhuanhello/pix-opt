@@ -1,22 +1,27 @@
 import { App } from '@modelcontextprotocol/ext-apps'
-import { VERSION, type Preset, type Result, type Edit } from '../style'
+import { VERSION, type Preset } from '../style'
 import type { ProfileDraft } from '../protocol'
+import type { Node, View } from '../graph'
 
 export type Source = { name: string; data: string }
-export type Branch = Result & { name: string; key: string }
 export type Profile = ProfileDraft & {
   ready: boolean
   version: string
   auth: 'env' | 'windows' | 'none' | 'session'
 }
-export type State = Partial<Result> & {
+export type Snapshot = {
   session: string
   revision: number
-  settings: Preset
-  edits: Edit[]
-  source?: Source
-  ref?: Source
-  branches: Branch[]
+  tick: number
+  active: string
+  nodes?: Node[]
+  views: Record<string, View>
+  conflict?: boolean
+}
+export type Workspace = Snapshot & {
+  nodes: Node[]
+  base: Preset
+  presets: Preset[]
   profiles: Profile[]
   config: string
   output: string
@@ -72,16 +77,18 @@ export async function rpc(request: Record<string, unknown>) {
   }
   return result._meta?.data as any
 }
-export function context(s: State, point?: { x: number; y: number }) {
+/** Tells the host which node the user is looking at, so "this one" means the same to the agent. */
+export function context(w: Workspace) {
   if (!app) return
+  const node = w.nodes.find((n) => n.id === w.active),
+    view = w.views[w.active]
   const compact = {
-    session: s.session,
-    revision: s.revision,
-    name: s.source?.name,
-    settings: s.settings,
-    edits: s.edits.length,
-    selection: point,
-    output: s.report?.output,
+    session: w.session,
+    revision: w.revision,
+    name: view?.name,
+    ...(node?.kind === 'tidy' ? { settings: node.settings, edits: node.edits.length } : {}),
+    output: view?.report?.output,
+    canvas: w.nodes.map((n) => ({ id: n.id, kind: n.kind, name: w.views[n.id]?.name })),
   }
   void app.updateModelContext({ content: [{ type: 'text', text: JSON.stringify(compact) }] }).catch(() => {})
 }

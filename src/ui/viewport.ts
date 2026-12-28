@@ -1,5 +1,11 @@
-import type { State } from './bridge'
+import type { Node, Port, View } from '../graph'
 
+export type Point = { x: number; y: number }
+export type Box = Point & { w: number; h: number }
+export type Camera = Point & { k: number }
+export type Inset = { top: number; right: number; bottom: number; left: number }
+
+// Pixel editor zoom
 export const MAX_ZOOM = 40
 // Auto-fit is a command, never an implicit step in the manual zoom ladder.
 export function stepZoom(z: number, delta: number) {
@@ -12,26 +18,68 @@ export function splitPercent(value: number) {
 export function anchoredZoom(z: number, next: number, center: number, offset: number, anchor: number) {
   return offset + (anchor - center - offset) * (1 - next / z)
 }
-export function splitClip(left: number, width: number, divider: number, reverse: boolean) {
-  const x = Math.max(0, Math.min(width, divider - left))
-  return reverse ? 'inset(0 0 0 ' + x + 'px)' : 'inset(0 ' + (width - x) + 'px 0 0)'
-}
 
-export function layersFor(state: State, source: string, resultKey: string) {
-  const results = [
-    { key: 'local', label: '本地整理', data: state.png },
-    ...state.branches.map((b, i) => ({ key: b.key, label: b.name + ' · ' + (i + 1), data: b.png })),
-  ]
-  const output = results.find((v) => v.key === resultKey) ?? results[0]
-  const alternatives = [
-    { key: 'original', label: '原图 · ' + (state.source?.name || ''), data: state.source?.data },
-    ...(state.ref ? [{ key: 'ref', label: '参考 · ' + state.ref.name, data: state.ref.data }] : []),
-    ...results.filter((b) => b.key !== output.key),
-  ]
+// Canvas geometry
+export const HEAD = 34
+export const FOOT = 32
+export const MIN_SCALE = 0.1
+export const MAX_SCALE = 4
+export function boxOf(node: Node, view?: View): Box {
+  const ratio = view?.width && view.height ? view.height / view.width : 0.8
+  const stage = Math.round(node.w * Math.min(1.25, Math.max(0.6, ratio)))
+  return { x: node.x, y: node.y, w: node.w, h: HEAD + stage + FOOT }
+}
+export function portAt(box: Box, port: Port | 'out'): Point {
+  const share = port === 'a' ? 0.36 : port === 'b' ? 0.64 : 0.5
+  return { x: port === 'out' ? box.x + box.w : box.x, y: box.y + box.h * share }
+}
+export function wirePath(a: Point, b: Point) {
+  const bend = Math.max(Math.abs(b.x - a.x) * 0.5, 40)
+  return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`
+}
+export function bounds(boxes: Box[]): Box {
+  const x = Math.min(...boxes.map((b) => b.x)),
+    y = Math.min(...boxes.map((b) => b.y))
   return {
-    results,
-    output,
-    alternatives,
-    baseline: alternatives.find((v) => v.key === source) ?? alternatives[0],
+    x,
+    y,
+    w: Math.max(...boxes.map((b) => b.x + b.w)) - x,
+    h: Math.max(...boxes.map((b) => b.y + b.h)) - y,
+  }
+}
+export const inside = (box: Box, p: Point, slack = 0) =>
+  p.x >= box.x - slack && p.x <= box.x + box.w + slack && p.y >= box.y - slack && p.y <= box.y + box.h + slack
+export const overlaps = (a: Box, b: Box) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+export const clampScale = (k: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, k))
+/** Scales around a screen point, so whatever is under the pointer stays there. */
+export function zoomAround(cam: Camera, k: number, at: Point): Camera {
+  const next = clampScale(k)
+  return {
+    k: next,
+    x: at.x - ((at.x - cam.x) / cam.k) * next,
+    y: at.y - ((at.y - cam.y) / cam.k) * next,
+  }
+}
+/** Shows the whole box in the part of the canvas no panel covers. */
+export function fitTo(box: Box, size: { w: number; h: number }, inset: Inset, max = 1.5): Camera {
+  const w = Math.max(80, size.w - inset.left - inset.right),
+    h = Math.max(80, size.h - inset.top - inset.bottom)
+  const k = clampScale(Math.min(w / box.w, h / box.h, max))
+  return {
+    k,
+    x: inset.left + (w - box.w * k) / 2 - box.x * k,
+    y: inset.top + (h - box.h * k) / 2 - box.y * k,
+  }
+}
+/** The smallest pan that brings the box into the uncovered area. */
+export function nudgeTo(cam: Camera, box: Box, size: { w: number; h: number }, inset: Inset): Camera {
+  const axis = (from: number, length: number, low: number, high: number) =>
+    length > high - low || from < low ? low - from : from + length > high ? high - from - length : 0
+  return {
+    k: cam.k,
+    x: cam.x + axis(cam.x + box.x * cam.k, box.w * cam.k, inset.left, size.w - inset.right),
+    y: cam.y + axis(cam.y + box.y * cam.k, box.h * cam.k, inset.top, size.h - inset.bottom),
   }
 }

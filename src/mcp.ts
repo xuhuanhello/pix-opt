@@ -82,7 +82,7 @@ const tools: Tool[] = [
   {
     ...tool(
       'show_editor',
-      'Open Pix Opt in the thread panel. Pass {} to start empty or a path to preview.',
+      'Open the Pix Opt node canvas in the thread panel. Pass {} to start empty or a path to add a picture with its tidied result.',
       editor,
     ),
     _meta: { ui: { resourceUri: uri }, 'openai/ui': { entrypoints: [{ type: 'thread' }] } },
@@ -99,7 +99,7 @@ const tools: Tool[] = [
   ),
   tool(
     'preview',
-    'Preview and synchronize a revision. Existing session edits require its revision. An image is returned to the model only with includeImage.',
+    'Change the active tidy node and synchronize the canvas. The active node is the one the user last selected. Existing session edits require its revision. A new input is added beside the others. An image is returned to the model only with includeImage.',
     { ...basic, includeImage: { type: 'boolean' } },
   ),
   tool(

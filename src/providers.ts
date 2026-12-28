@@ -216,7 +216,7 @@ export async function writeProvider(input: unknown, remove = false) {
     if (remove) items.splice(at, 1)
     else {
       const { args, provider } = validate(input)
-      if (items.some((p) => p !== old && p.name === provider.name)) throw Error('已存在同名提供商')
+      if (items.some((p) => p !== old && p.name === provider.name)) throw Error('已存在同名服务')
       if (at >= 30) throw Error('最多保存 30 个配置')
       if (args.auth === 'keep') keepKey(provider, old)
       if (args.auth === 'session' || args.auth === 'windows') {

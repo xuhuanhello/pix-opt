@@ -6,38 +6,8 @@ async function load(path) {
   const { code } = await transform(await readFile(path, 'utf8'), { loader: 'ts', format: 'esm' })
   return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
 }
-const { stepZoom, splitPercent, anchoredZoom, splitClip, layersFor } = await load('src/ui/viewport.ts')
+const { stepZoom, splitPercent, anchoredZoom } = await load('src/ui/viewport.ts')
 const { resolveEndpoint, modelListUrl } = await load('src/protocol.ts')
-test('split geometry follows a panned image, including both limits and swapped layers', () => {
-  assert.equal(splitClip(-270, 900, 100, false), 'inset(0 530px 0 0)')
-  assert.equal(splitClip(-270, 900, 100, true), 'inset(0 0 0 370px)')
-  assert.equal(splitClip(100, 200, 0, false), 'inset(0 200px 0 0)')
-  assert.equal(splitClip(100, 200, 500, true), 'inset(0 0 0 200px)')
-})
-test('layer names, model variants, and export target remain distinct', () => {
-  const s = {
-    source: { data: 'a', name: 'source.png' },
-    ref: { data: 'b', name: 'target.png' },
-    png: 'local-data',
-    branches: [
-      { key: 'b1', name: 'Model', png: 'png1' },
-      { key: 'b2', name: 'Model', png: 'png2' },
-    ],
-  }
-  const same = layersFor(s, 'ref', '')
-  assert.equal(same.output.data, 'local-data')
-  assert.match(same.baseline.label, /target\.png/)
-  const pair = layersFor(s, 'b1', 'b2')
-  assert.equal(pair.output.data, 'png2')
-  assert.equal(pair.baseline.data, 'png1')
-  assert.notEqual(pair.output.label, pair.baseline.label)
-  assert.deepEqual(
-    pair.alternatives.map((x) => x.key),
-    ['original', 'ref', 'local', 'b1'],
-  )
-  assert.equal(layersFor(s, 'local', 'local').baseline.key, 'original')
-  assert.equal(layersFor(s, 'missing', 'missing').output.key, 'local')
-})
 test('zoom never enters auto-fit from minus or scroll and retains pointer anchor', () => {
   assert.deepEqual(
     [2.02, 2, 1, 0.72, 40].map((z) => stepZoom(z, -1)),

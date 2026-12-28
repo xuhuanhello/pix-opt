@@ -114,20 +114,17 @@ async function main() {
       throw Error('请提供 --provider、--prompt，并使用 --allow-upload 确认发送图片')
     const target = (await publicProviders()).find((p) => p.name === v.provider)
     if (!target) throw Error('找不到模型配置')
-    const candidate: any = await session.rpc({
-      op: 'compare',
-      revision,
-      consent: true,
+    const candidate = await session.redraw({
       provider: v.provider,
       endpoint: target.endpoint,
       profileVersion: target.version,
       prompt: v.prompt,
     })
     print({
-      local: { ...(await session.export(revision, dir)), metrics: session.result!.report.output },
+      local: { ...(await session.export(session.revision, dir)), metrics: session.result!.report.output },
       candidate: {
         provider: target.name,
-        ...(await session.export(revision, dir, candidate.key)),
+        ...(await session.export(session.revision, dir, candidate.id)),
         metrics: candidate.report.output,
       },
     })

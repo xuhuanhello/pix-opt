@@ -1,31 +1,30 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, mkdtemp, writeFile, rm, readdir } from 'node:fs/promises'
-import { join, resolve, basename } from 'node:path'
+import { join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { setTimeout as delay } from 'node:timers/promises'
 import { sample } from './images.mjs'
+import { cli as command, mcp as connect } from './clients.mjs'
 const root = await mkdtemp(join(tmpdir(), 'pix-opt-'))
-const dist = resolve(process.env.PIX_OPT_DIST || 'plugins/pix-opt/dist')
 const src = join(root, 'in'),
   file = join(src, 'sprite.png'),
   dir = join(root, 'out')
 await mkdir(src)
 await writeFile(file, sample)
 const env = { ...process.env, PIX_OPT_HOME: root, PIX_OPT_OUTPUT: dir, PIX_OPT_TEST_KEY: 'fixture-value' }
-const cli = async (...args) => {
-  const { stdout } = await promisify(execFile)(process.execPath, [join(dist, 'cli.mjs'), ...args, '--json'], {
-    env,
-    cwd: root,
-    windowsHide: true,
-  })
-  return JSON.parse(stdout)
-}
+const cli = async (...args) => JSON.parse(await command(root, env, ...args, '--json'))
+const mcp = (t) => connect(t, root, env)
 const read = async (f) => JSON.parse(await readFile(f, 'utf8'))
+async function shownWhenReady(current, id, poll) {
+  for (let i = 0; current.views[id].state === 'busy' && i < 50; i++) {
+    await delay(20)
+    current = await poll()
+  }
+  assert.equal(current.views[id].state, 'ready', current.views[id].message)
+  return current
+}
 after(async () => {
   await rm(root, { recursive: true, force: true })
 })
@@ -48,26 +47,6 @@ test('CLI preview, GPL import, non-overwriting export, fixed category batch', as
   await assert.rejects(cli('batch', src, '--out', src))
   await assert.rejects(cli('batch', src, '--preset', 'auto'))
 })
-async function mcp(t) {
-  const client = new Client({ name: 'pix-test', version: '1' })
-  await client.connect(
-    new StdioClientTransport({
-      command: process.execPath,
-      args: [join(dist, 'mcp.mjs')],
-      env,
-      cwd: root,
-      stderr: 'pipe',
-    }),
-  )
-  t.after(() => client.close())
-  const call = (name, args = {}) => client.callTool({ name, arguments: args })
-  const invoke = async (...args) => {
-    const r = await call(...args)
-    assert.ok(!r.isError, r.content[0]?.text)
-    return JSON.parse(r.content[0].text)
-  }
-  return { client, call, invoke }
-}
 test('MCP panel, private UI transport, revision guards, browser synchronization, exports', async (t) => {
   const { client, call, invoke } = await mcp(t)
   const entry = (await client.listTools()).tools.find((x) => x.name === 'show_editor')
@@ -85,10 +64,21 @@ test('MCP panel, private UI transport, revision guards, browser synchronization,
     return r._meta.data
   }
   const a = await ui({ op: 'init' })
-  assert.equal(a.source.data, sample.toString('base64'))
-  assert.equal(a.report.comparison.mask, 0)
-  assert.equal(a.report.output.width, 28)
-  const b = await ui({ op: 'render', revision: a.revision, edits: [{ op: 'protect', x: 5, y: 5 }] })
+  const [image, tidy, ref, against] = a.nodes
+  assert.deepEqual(
+    a.nodes.map((n) => n.kind),
+    ['image', 'tidy', 'image', 'compare'],
+  )
+  assert.deepEqual([tidy.input, against.a, against.b, a.active], [image.id, ref.id, tidy.id, tidy.id])
+  assert.equal((await ui({ op: 'image', key: image.asset })).data, sample.toString('base64'))
+  assert.equal(a.views[against.id].comparison.mask, 0)
+  assert.equal(a.views[tidy.id].report.output.width, 28)
+  const protectedNode = { ...tidy, edits: [{ op: 'protect', x: 5, y: 5 }] }
+  const b = await ui({
+    op: 'graph',
+    revision: a.revision,
+    nodes: a.nodes.map((n) => (n === tidy ? protectedNode : n)),
+  })
   const c = await invoke('preview', { session, revision: b.revision, settings: { maxColors: 8 } })
   assert.equal(c.editCount, 1)
   assert.equal(c.settings.maxColors, 8)
@@ -100,17 +90,21 @@ test('MCP panel, private UI transport, revision guards, browser synchronization,
   const { url } = await invoke('open_workbench', { session })
   assert.match(url, /^http:\/\/127\.0\.0\.1:/)
   assert.ok((await fetch(url)).ok)
-  const post = (origin) =>
+  const post = (origin, request = { op: 'init' }) =>
     fetch(url + 'rpc', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: origin },
-      body: JSON.stringify({ op: 'init' }),
+      body: JSON.stringify(request),
     })
   assert.equal((await post('https://other.invalid')).status, 403)
   assert.equal((await fetch(new URL('/rpc', url))).status, 403)
-  const view = await (await post(new URL(url).origin)).json()
+  const origin = new URL(url).origin
+  const view = await (await post(origin)).json()
   assert.equal(view.revision, c.revision)
-  assert.deepEqual(Buffer.from(view.png, 'base64'), await readFile(save.path))
+  const shownResponse = await post(origin, { op: 'image', key: view.views[view.active].image })
+  assert.equal(shownResponse.status, 200)
+  const shown = await shownResponse.json()
+  assert.deepEqual(Buffer.from(shown.data, 'base64'), await readFile(save.path))
   const preview = await cli('preview', file, '--colors', '8', '--edits', save.report, '--out', dir)
   assert.deepEqual(await readFile(preview.files.path), await readFile(save.path))
   const updated = await invoke('analyze', { session })
@@ -160,12 +154,20 @@ test('two providers via loopback only, consent gates, no key exposure or retry',
   await assert.rejects(cli(...args, 'edit'))
   const { invoke, call } = await mcp(t),
     { session, revision } = await invoke('show_editor', { input: file })
+  const canvas = async (request) =>
+    (await call('editor_ui', { session, request: { revision, ...request } }))._meta.data
+  const { nodes, active } = await canvas({ op: 'init' })
+  const model = { id: 'm', kind: 'model', x: 0, y: 900, w: 240, input: nodes[0].id }
+  const tidied = { ...nodes[1], id: 't', x: 400, y: 900, input: 'm' }
+  const against = { id: 'c', kind: 'compare', x: 800, y: 0, w: 240, a: active, b: 't' }
+  const wired = await canvas({ op: 'graph', nodes: [...nodes, model, tidied, against] })
   const post = (data) =>
     call('editor_ui', {
       session,
       request: {
-        op: 'compare',
-        revision,
+        op: 'draw',
+        node: 'm',
+        revision: wired.revision,
         prompt: 'keep eyes',
         provider: 'local',
         endpoint: config[0].endpoint,
@@ -177,7 +179,9 @@ test('two providers via loopback only, consent gates, no key exposure or retry',
   assert.equal(seen.length, 0)
   const result = await post({ consent: true })
   assert.ok(!result.isError)
-  assert.equal(result._meta.data.report.comparison.mask, 0)
+  const drawn = await shownWhenReady(result._meta.data, 't', () => canvas({ op: 'poll' }))
+  assert.equal(drawn.views.m.drawn.length, 1)
+  assert.equal(drawn.views.c.comparison.mask, 0)
   const a = JSON.parse(seen[0].body)
   assert.equal(a.init_images.length, 1)
   assert.equal(a.denoising_strength, 0.33)
@@ -240,6 +244,11 @@ test('provider settings round trip, stale writes, key binding, listing and image
     assert.doesNotMatch(JSON.stringify(r), /secret-test|fixture-value/)
     return r._meta.data
   }
+  const opened = await ui('init')
+  const model = { id: 'm', kind: 'model', x: 0, y: 900, w: 240, input: opened.nodes[0].id }
+  const tidied = { ...opened.nodes[1], id: 't', x: 400, y: 900, input: 'm' }
+  const wired = await ui('graph', {}, { nodes: [...opened.nodes, model, tidied] })
+  let now = wired.revision
   let prefs = await ui('preferences')
   const initial = prefs.stamp
   for (const [type, path, list] of [
@@ -267,19 +276,39 @@ test('provider settings round trip, stale writes, key binding, listing and image
     assert.equal(req.path, list)
     assert.equal(req.key, type === 'gemini' ? 'secret-test' : 'Bearer secret-test')
     if (type === 'openai' || type === 'a1111') continue
-    const job = { consent: true, provider: profile.name, endpoint: profile.endpoint, prompt: 'preserve eyes' }
-    await assert.rejects(ui('compare', {}, { ...job, profileVersion: 'stale' }))
-    const branch = await ui('compare', {}, { ...job, profileVersion: prefs.profiles.at(-1).version })
-    assert.equal(branch.report.output.width, 28)
+    const job = {
+      node: 'm',
+      revision: now,
+      consent: true,
+      provider: profile.name,
+      endpoint: profile.endpoint,
+      prompt: 'preserve eyes',
+    }
+    await assert.rejects(ui('draw', {}, { ...job, profileVersion: 'stale' }))
+    const branch = await ui('draw', {}, { ...job, profileVersion: prefs.profiles.at(-1).version })
+    now = branch.revision
+    const ready = await shownWhenReady(branch, 't', () => ui('poll'))
+    assert.equal(ready.views.m.name, profile.name)
+    assert.equal(ready.views.t.report.output.width, 28)
     const last = seen.at(-1)
     assert.equal(last.path, path.replace('{model}', profile.model))
     if (type === 'gemini') assert.ok(last.payload.contents[0].parts[1].inlineData.data)
     if (type === 'chat') assert.ok(last.payload.messages[0].content[1].image_url.url)
     if (type === 'openrouter') assert.ok(last.payload.input_references[0].image_url.url)
   }
-  const changed = await ui('reference', {}, { ref: { name: 'new.png', data: sample.toString('base64') } })
-  assert.equal(changed.comparisons.length, 3)
-  assert.equal((await ui('init')).branches.length, 3)
+  // Changing the local result leaves paid model drawings in place.
+  const kept = await ui('init')
+  await ui(
+    'graph',
+    {},
+    {
+      revision: kept.revision,
+      nodes: kept.nodes.map((n) =>
+        n.id === kept.active ? { ...n, settings: { ...n.settings, maxColors: 8 } } : n,
+      ),
+    },
+  )
+  assert.equal((await ui('init')).views.m.drawn.length, 3)
   const path = join(root, 'providers.json')
   assert.doesNotMatch(await readFile(path, 'utf8'), /secret-test|fixture-value/)
   await assert.rejects(ui('removeProvider', { old: 'saved-openai', stamp: initial }))

@@ -63,7 +63,7 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
   return (
     <dialog
       ref={dialog}
-      aria-label="提供商设置"
+      aria-label="模型服务"
       className="settings"
       onCancel={(e) => {
         e.preventDefault()
@@ -72,7 +72,7 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
     >
       <div className="settings-top">
         <Settings2 />
-        <h2>提供商设置</h2>
+        <h2>模型服务</h2>
         <div className="spacer" />
         <button aria-label="关闭设置" title="关闭设置" disabled={busy} onClick={exit}>
           <X />
@@ -115,7 +115,7 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
               className={'new-service ' + (!current ? 'selected' : '')}
             >
               <Plus />
-              添加提供商
+              添加服务
             </button>
             {prefs.profiles.map((p) => (
               <button
@@ -226,7 +226,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
     status('')
     if (op !== 'removeProvider') {
       if (!entry.name && op === 'saveProvider') {
-        fail('请填写提供商名称')
+        fail('请填写服务名称')
         return
       }
       if (!URL.canParse(endpoint)) {
@@ -269,7 +269,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
         <fieldset disabled={busy || deleting}>
           <div className="service-name">
             <Server />
-            <strong>{old ? '编辑提供商' : '新提供商'}</strong>
+            <strong>{old ? '编辑服务' : '新服务'}</strong>
           </div>
           <label className="apmsu-field">
             <span>显示名称</span>
@@ -466,7 +466,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
       ) : (
         <div className="settings-actions">
           {old && (
-            <button disabled={busy} title="移除提供商" aria-label="移除提供商" onClick={() => remove(true)}>
+            <button disabled={busy} title="移除服务" aria-label="移除服务" onClick={() => remove(true)}>
               <Trash2 />
             </button>
           )}
