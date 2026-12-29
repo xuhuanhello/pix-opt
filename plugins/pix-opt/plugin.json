@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "pix-opt",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local pixel-art refinement, shared palettes, outlines and multi-model comparison for Codex.",
   "author": {
     "name": "xuhuanhello"

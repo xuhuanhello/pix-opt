@@ -29,8 +29,8 @@ export async function style(path?: string) {
 let worker: Worker | undefined
 let tail = Promise.resolve()
 export function run(bytes: Buffer, settings: Preset, actions: Edit[] = []): Promise<Result> {
-  const next = tail.then(
-    () =>
+  const next = tail.then(() => {
+    const attempt = () =>
       new Promise<Result>((ok, fail) => {
         const w = (worker ??= new Worker(new URL('./engine.mjs', import.meta.url), {
           env: { XPRITE_AC_RL_WORKER: '0' },
@@ -65,8 +65,14 @@ export function run(bytes: Buffer, settings: Preset, actions: Edit[] = []): Prom
           else ok(value)
         })
         w.postMessage({ bytes, settings, actions })
-      }),
-  )
+      })
+    return attempt().catch((err) => {
+      // A plugin refresh can unlink the server's cwd. Node reads it before starting the worker.
+      if (err.code !== 'ENOENT' || err.syscall !== 'uv_cwd') throw err
+      process.chdir(homedir())
+      return attempt()
+    })
+  })
   tail = next.then(
     () => {},
     () => {},
