@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -994,6 +994,61 @@ const browserOptions = {
   timeout: 20_000,
   skip: !process.env.PIX_OPT_PLAYWRIGHT && 'requires PIX_OPT_PLAYWRIGHT and a Chromium executable',
 }
+
+test('native MCP panel processes the sample after the launch directory is replaced', browserOptions, async (t) => {
+  const { chromium } = await import(process.env.PIX_OPT_PLAYWRIGHT)
+  const { root, env } = await files()
+  const cwd = await mkdtemp(join(root, 'launch-'))
+  const { client, call } = await mcp(t, cwd, env)
+  const opened = await call('show_editor')
+  const resource = await client.readResource({ uri: 'ui://pix-opt/editor.html' })
+  const browser = await chromium.launch({ executablePath: process.env.PIX_OPT_CHROMIUM })
+  t.after(() => browser.close())
+  const host = await browser.newPage()
+  host.setDefaultTimeout(8000)
+  await host.exposeFunction('callTool', (p) => call(p.name, p.arguments))
+  // Host the actual MCP App in an iframe, without the loopback web server.
+  await host.evaluate(({ html, opened }) => {
+    const frame = document.createElement('iframe')
+    frame.width = '1200'
+    frame.height = '800'
+    const send = (msg) => frame.contentWindow.postMessage({ jsonrpc: '2.0', ...msg }, '*')
+    window.addEventListener('message', async ({ source, data: { method, id, params } }) => {
+      if (source !== frame.contentWindow) return
+      if (method === 'ui/initialize')
+        send({
+          id,
+          result: {
+            protocolVersion: params.protocolVersion,
+            hostInfo: { name: 'test', version: '1' },
+            hostCapabilities: { serverTools: {} },
+            hostContext: {},
+          },
+        })
+      else if (method === 'ui/notifications/initialized')
+        send({ method: 'ui/notifications/tool-result', params: opened })
+      else if (method === 'tools/call') send({ id, result: await window.callTool(params) })
+      else if (id != null) send({ id, result: {} })
+    })
+    frame.srcdoc = html
+    document.body.append(frame)
+  }, { html: resource.contents[0].text, opened })
+  const panel = host.frameLocator('iframe')
+  const example = panel.getByRole('button', { name: '试用示例' })
+  await example.waitFor()
+  // POSIX lets a cache refresh unlink a live process's cwd and recreate the same path.
+  if (process.platform !== 'win32') {
+    await rmdir(cwd)
+    await mkdir(cwd)
+  }
+  await example.click()
+  await panel.locator('.node.image img').waitFor()
+  const tidy = panel.locator('.node.tidy')
+  await tidy.locator('img, [role=alert]').first().waitFor()
+  assert.equal(await tidy.locator('[role=alert]').count(), 0, await tidy.innerText())
+  assert.match(await panel.locator('.node.image footer').innerText(), /512 × 512/)
+  assert.match(await tidy.locator('footer').innerText(), /32 × 32.*9 色/)
+})
 
 async function openPage(t, c) {
   const { chromium } = await import(process.env.PIX_OPT_PLAYWRIGHT)
