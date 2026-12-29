@@ -8,11 +8,16 @@ permissions:
 
 jobs:
   sample:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 74227795973aaee05e67e4403311b90fae95c5a1
+          path: baseline
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -27,5 +32,11 @@ jobs:
           PIX_OPT_PLAYWRIGHT: ${{ runner.temp }}/pw/node_modules/playwright-core/index.mjs
         run: |
           node --version
+          node baseline/plugins/pix-opt/dist/cli.mjs --version
+          if PIX_OPT_DIST="$GITHUB_WORKSPACE/baseline/plugins/pix-opt/dist" node --test --test-name-pattern='native MCP panel' test/canvas.test.mjs > "$RUNNER_TEMP/baseline.log" 2>&1; then
+            echo "Expected a failure from v0.3.0"
+            exit 1
+          fi
+          grep uv_cwd "$RUNNER_TEMP/baseline.log"
           node plugins/pix-opt/dist/cli.mjs --version
           node --test --test-name-pattern='native MCP panel' test/canvas.test.mjs
