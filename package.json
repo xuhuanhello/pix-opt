@@ -1,6 +1,6 @@
 {
   "name": "pix-opt-market",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "private": true,
   "engines": {
@@ -13,6 +13,7 @@
     "test": "npm run check && npm run build && node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@xprite/pixelate": "0.2.3",
@@ -21,6 +22,7 @@
     "pngjs": "7.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "smol-toml": "1.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

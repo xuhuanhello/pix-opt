@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { X } from 'lucide-react'
 import { canConnect, linkOf, parents, portsOf, type Node, type Port, type View } from '../graph'
+import type { NodeLabel } from './labels'
 import { NodeCard, type NodeActions } from './node'
 import {
   bounds,
@@ -39,12 +40,15 @@ export type CanvasApi = {
 type Props = {
   nodes: Node[]
   views: Record<string, View>
+  labels: ReadonlyMap<string, NodeLabel>
+  needsModel: boolean
   bg: number
   selection: Set<string>
   wire?: Wire
   inset: Inset
   act: NodeActions
   toolbar?: ReactNode
+  composer?: ReactNode
   api: Ref<CanvasApi>
   select: (ids: Set<string>, wire?: Wire) => void
   tapped: (id: string) => void
@@ -68,6 +72,7 @@ type Pull = { at: Point; to?: string; port?: Port }
 export function Canvas(props: Props) {
   const { nodes, views, bg, selection, wire, inset, act, toolbar, select, scaled } = props
   const root = useRef<HTMLDivElement>(null),
+    composer = useRef<HTMLDivElement>(null),
     bar = useRef<HTMLDivElement>(null)
   const [cam, setCam] = useState<Camera>({ x: 0, y: 0, k: 1 }),
     [size, resize] = useState({ w: 0, h: 0 }),
@@ -335,6 +340,27 @@ export function Canvas(props: Props) {
   }
   const dragging = !!(shift || stretch || pull || lasso)
   const around = picked.length ? bounds(picked.map((n) => boxes.get(n.id)!)) : undefined
+  const owner = props.composer && !dragging ? picked[0]?.id : undefined
+  const [composerHeight, measureComposer] = useState(0)
+  useLayoutEffect(() => {
+    const el = composer.current
+    if (!el) return
+    const measure = () => measureComposer(el.offsetHeight)
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    measure()
+    return () => observer.disconnect()
+  }, [owner])
+  // Reserve screen pixels for the form without multiplying its size by the canvas zoom.
+  useLayoutEffect(() => {
+    if (!owner || !around || !composerHeight || !size.h) return
+    const padding = { ...inset, bottom: inset.bottom + composerHeight + 14 }
+    setCam((c) =>
+      around.h * c.k > size.h - padding.top - padding.bottom
+        ? fitTo(around, size, padding, c.k)
+        : nudgeTo(c, around, size, padding),
+    )
+  }, [owner, composerHeight, size.w, size.h, around?.h])
   useLayoutEffect(() => {
     const node = bar.current
     if (!node || !around) return
@@ -346,8 +372,15 @@ export function Canvas(props: Props) {
     const right = Math.max(half + 8, size.w - inset.right - half - 8)
     node.style.left = Math.round(Math.max(half + 8, Math.min(right, middle)) - half) + 'px'
     // Above the card when it fits, otherwise below, and always inside the canvas.
-    const y = top - tall >= 60 ? top - tall : bottom + 12
+    const y = owner || top - tall >= 60 ? top - tall : bottom + 12
     node.style.top = Math.round(Math.max(60, Math.min(size.h - inset.bottom - tall + 12, y))) + 'px'
+    const form = composer.current
+    if (form) {
+      form.style.left =
+        Math.round(Math.max(8, Math.min(size.w - form.offsetWidth - 8, middle - form.offsetWidth / 2))) + 'px'
+      form.style.top =
+        Math.round(Math.max(62, Math.min(size.h - inset.bottom - form.offsetHeight, bottom + 14))) + 'px'
+    }
   })
   // Dots thin out while zooming away instead of turning into a texture.
   let dots = 24 * cam.k
@@ -412,9 +445,13 @@ export function Canvas(props: Props) {
           <NodeCard
             key={n.id}
             node={n}
+            needsModel={n.kind === 'model' && props.needsModel}
+            title={props.labels.get(n.id)?.title}
             view={views[n.id]}
             a={n.kind === 'compare' ? views[n.a] : undefined}
             b={n.kind === 'compare' ? views[n.b] : undefined}
+            leftLabel={n.kind === 'compare' ? props.labels.get(n.a)?.caption : undefined}
+            rightLabel={n.kind === 'compare' ? props.labels.get(n.b)?.caption : undefined}
             bg={bg}
             selected={selection.has(n.id)}
             lit={lit.has(n.id)}
@@ -466,6 +503,11 @@ export function Canvas(props: Props) {
       {toolbar && around && !dragging && (
         <div ref={bar} className={'toolbar' + (glide ? ' glide' : '')} data-ui>
           {toolbar}
+        </div>
+      )}
+      {owner && (
+        <div ref={composer} data-ui className={'composer-anchor' + (glide ? ' glide' : '')}>
+          {props.composer}
         </div>
       )}
     </div>

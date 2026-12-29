@@ -15,15 +15,19 @@ import {
   Pipette,
   Plus,
   Redo2,
+  Save,
+  X,
   Scan,
   Shield,
   Undo2,
 } from 'lucide-react'
 import type { Edit } from '../style'
 import type { Of, View } from '../graph'
+import { DraftCanvas, LeaveDialog, useDraft, type SavePixels } from './draft'
 import { Background } from './controls'
 import { Picture, usePicture } from './pictures'
-import { MAX_ZOOM, anchoredZoom, stepZoom, type Point } from './viewport'
+import { Split } from './node'
+import { MAX_ZOOM, anchoredZoom, gridState, stepZoom, type Point } from './viewport'
 
 type Tool = Edit['op'] | 'pick' | 'pan'
 const tools = [
@@ -36,50 +40,117 @@ const tools = [
   ['protect', Shield, '保护', 'P', '重新整理时保住这一格'],
 ] as const
 type Props = {
-  node: Of<'tidy'>
+  node?: Of<'tidy'>
+  caption?: string
   view?: View
   before?: View
+  compareWith?: string
   spot?: number
   bg: number
   setBg: (n: number) => void
-  paint: (edits: Edit[]) => void
-  undo?: () => void
-  redo?: () => void
+  autosaveSeconds: number
+  save: SavePixels
+  startEdit?: () => void
   close: () => void
 }
-export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, redo, close }: Props) {
-  const report = view?.report,
-    w = view?.width ?? 1,
-    h = view?.height ?? 1
-  const colors = report?.palette ?? node.settings.palette
-  const [tool, setTool] = useState<Tool>(spot === undefined ? 'paint' : 'pan'),
+export function PixelEditor({
+  node,
+  caption,
+  view,
+  before,
+  compareWith,
+  spot,
+  bg,
+  setBg,
+  autosaveSeconds,
+  save,
+  startEdit,
+  close: exit,
+}: Props) {
+  const draft = useDraft(node, view?.image, autosaveSeconds, save, exit)
+  const { undo, redo, close } = draft
+  const preview = !node
+  const modal = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const d = modal.current!
+    d.showModal()
+    return () => d.close()
+  }, [])
+  // A concurrent canvas update must not resize a stroke or change its palette mid-edit.
+  const [initial] = useState(view)
+  const frame = preview ? view : initial
+  const w = Math.max(frame?.width ?? 1, (compareWith && before?.width) || 1),
+    h = Math.max(frame?.height ?? 1, (compareWith && before?.height) || 1)
+  const colors = frame?.report?.palette ?? node?.settings.palette ?? []
+  const [tool, setTool] = useState<Tool>(preview || spot !== undefined ? 'pan' : 'paint'),
     [chosen, choose] = useState(''),
-    [grid, setGrid] = useState(true),
+    [gridEnabled, setGrid] = useState<boolean>(),
     [peek, setPeek] = useState(false),
     [space, holdSpace] = useState(false)
   const [offset, move] = useState<Point>({ x: 0, y: 0 }),
     [zoom, scale] = useState<number | null>(null),
     [size, resize] = useState({ w: 0, h: 0 })
   const [point, mark] = useState<Point>(),
+    [samples, sample] = useState<{ side: string; at?: Point; value: string }[]>([]),
     [at, visit] = useState(-1),
     [ghost, setGhost] = useState<Edit[]>([])
   const canvas = useRef<HTMLDivElement>(null),
     drag = useRef<{ id: number; x: number; y: number; pan: boolean; ox: number; oy: number }>(undefined),
     stroke = useRef<Edit[]>([])
-  const src = usePicture(view?.image)
+  const src = usePicture(compareWith ? undefined : preview ? view?.image : draft.image)
   const color = colors.includes(chosen) ? chosen : (colors.find((c) => c !== '#000000') ?? '#000000')
   const fit = Math.max(0.05, Math.min((size.w - 48) / w, (size.h - 48) / h, MAX_ZOOM))
   const z = zoom ?? (fit > 1 ? Math.floor(fit) : fit)
+  const grid = gridState(z, gridEnabled, peek)
   const left = Math.round((size.w - w * z) / 2 + offset.x),
     top = Math.round((size.h - h * z) / 2 + offset.y)
-  const spots = report?.spots ?? []
+  const spots = preview ? [] : (view?.report?.spots ?? [])
+  const target = spots[at]
 
+  function mesh(pitch: number) {
+    if (!grid.visible) return null
+    return (
+      <div
+        className="grid"
+        style={{ '--pitch': `${pitch}px`, opacity: Math.min(0.18, pitch * 0.037) } as CSSProperties}
+      />
+    )
+  }
+  function layer(image: View, side: string) {
+    const iw = image.width!,
+      ih = image.height!
+    // Match the card's contain fit. Each grid follows its own source pixels.
+    const pitch = z * Math.min(w / iw, h / ih)
+    const hover = point && samples.find((s) => s.side === side)?.at
+    return (
+      <div
+        className={'pixels bg' + bg}
+        style={{
+          left: left + Math.round((w * z - iw * pitch) / 2),
+          top: top + Math.round((h * z - ih * pitch) / 2),
+          width: iw * pitch,
+          height: ih * pitch,
+        }}
+      >
+        <Picture of={image.image} alt={side} />
+        {mesh(pitch)}
+        {hover && pitch >= 4 && (
+          <i
+            className="mark"
+            style={{ left: hover.x * pitch, top: hover.y * pitch, width: pitch, height: pitch }}
+          />
+        )}
+      </div>
+    )
+  }
   function reset() {
+    mark(undefined)
     scale(null)
     move({ x: 0, y: 0 })
   }
   function zoomTo(to: number, x = size.w / 2, y = size.h / 2) {
     if (to === z) return
+    mark(undefined)
     move({
       x: anchoredZoom(z, to, size.w / 2, offset.x, x),
       y: anchoredZoom(z, to, size.h / 2, offset.y, y),
@@ -93,10 +164,10 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
     visit((i + spots.length) % spots.length)
     scale(k)
     move({ x: (w / 2 - s.x - 0.5) * k, y: (h / 2 - s.y - 0.5) * k })
-    mark({ x: s.x, y: s.y })
+    mark(undefined)
   }
-  const latest = useRef({ z, zoomTo, close, undo, redo })
-  latest.current = { z, zoomTo, close, undo, redo }
+  const latest = useRef({ z, zoomTo, close, undo, redo, draft })
+  latest.current = { z, zoomTo, close, undo, redo, draft }
   useLayoutEffect(() => {
     const area = canvas.current!
     const read = () => resize({ w: area.clientWidth, h: area.clientHeight })
@@ -115,6 +186,12 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
       rest = 0
     }
     const key = (e: KeyboardEvent) => {
+      if (latest.current.draft.asking) return
+      if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        if (!preview) void latest.current.draft.commit()
+        return
+      }
       if (e.code === 'Space') {
         if (e.type === 'keydown') e.preventDefault()
         holdSpace(e.type === 'keydown')
@@ -122,7 +199,10 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
       }
       if (e.type === 'keyup') return
       const { close, undo, redo } = latest.current
-      if (e.key === 'Escape') close()
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        close()
+      } else if (preview) return
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) redo?.()
@@ -132,7 +212,10 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
         if (hit) setTool(hit[0])
       }
     }
-    const blur = () => holdSpace(false)
+    const blur = () => {
+      holdSpace(false)
+      setPeek(false)
+    }
     area.addEventListener('wheel', wheel, { passive: false })
     addEventListener('keydown', key)
     addEventListener('keyup', key)
@@ -148,8 +231,20 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
   useEffect(() => {
     if (spot !== undefined && size.w) goTo(spot)
   }, [spot, !!size.w])
-  // Strokes stay visible until the redrawn picture includes them.
-  useEffect(() => setGhost([...stroke.current]), [src, view?.state === 'error'])
+  useEffect(() => {
+    if (window.top !== window || preview) return
+    const push = () => history.pushState({ pixEditor: true }, '')
+    const back = () => {
+      if (latest.current.draft.dirty || latest.current.draft.saving) push()
+      latest.current.close()
+    }
+    push()
+    addEventListener('popstate', back)
+    return () => {
+      removeEventListener('popstate', back)
+      if (history.state?.pixEditor) history.back()
+    }
+  }, [])
 
   function cell(e: PointerEvent): Point {
     const r = canvas.current!.getBoundingClientRect()
@@ -172,40 +267,70 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
     setGhost((old) => [...old, ...added])
     mark(p)
   }
-  function pickColor(p: Point) {
-    const image = canvas.current!.querySelector<HTMLImageElement>('.pixels > img')
-    if (!image) return
-    const c = document.createElement('canvas')
-    c.width = c.height = 1
-    const ctx = c.getContext('2d')!
+  const sampler = useRef<CanvasRenderingContext2D | null>(null)
+  function pixel(image: HTMLCanvasElement | HTMLImageElement, p: Point) {
+    if (!sampler.current) {
+      const c = document.createElement('canvas')
+      c.width = c.height = 1
+      sampler.current = c.getContext('2d', { willReadFrequently: true })!
+    }
+    const ctx = sampler.current
+    ctx.clearRect(0, 0, 1, 1)
     ctx.drawImage(image, p.x, p.y, 1, 1, 0, 0, 1, 1)
     const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
     if (!a) return
-    choose(
+    return (
       '#' +
-        [r, g, b]
-          .map((v) => v.toString(16).padStart(2, '0'))
-          .join('')
-          .toUpperCase(),
+      [r, g, b]
+        .map((v) => v.toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase()
     )
+  }
+  function inspect(e: PointerEvent) {
+    const images = canvas.current!.querySelectorAll<HTMLImageElement>('.pixels > img')
+    sample(
+      Array.from(images, (image) => {
+        const side = image.alt
+        const box = image.getBoundingClientRect()
+        const x = Math.floor(((e.clientX - box.left) * image.naturalWidth) / box.width)
+        const y = Math.floor(((e.clientY - box.top) * image.naturalHeight) / box.height)
+        if (x < 0 || y < 0 || x >= image.naturalWidth || y >= image.naturalHeight) return { side, value: '—' }
+        return { side, at: { x, y }, value: x + ', ' + y + '  ' + (pixel(image, { x, y }) ?? '透明') }
+      }),
+    )
+  }
+  function pickColor(p: Point) {
+    const image = canvas.current!.querySelector<HTMLCanvasElement | HTMLImageElement>(
+      '.pixels > canvas, .pixels > img',
+    )
+    const value = image && pixel(image, p)
+    if (!value) return
+    choose(value)
     setTool('paint')
     mark(p)
   }
   function down(e: PointerEvent<HTMLDivElement>) {
     if (drag.current || e.button === 2) return
-    const pan = tool === 'pan' || space || e.button === 1,
+    const pan = preview || tool === 'pan' || space || e.button === 1,
       p = cell(e)
     if (!pan && !within(p)) return
     if (!pan && tool === 'pick') return pickColor(p)
     e.currentTarget.setPointerCapture(e.pointerId)
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, pan, ox: offset.x, oy: offset.y }
     if (!pan) draw(p)
+    else mark(undefined)
   }
   function motion(e: PointerEvent) {
     const d = drag.current
     if (d?.id !== e.pointerId) {
       const p = cell(e)
-      if (!d && (p.x !== point?.x || p.y !== point?.y)) mark(within(p) ? p : undefined)
+      // A centered image can cross a cell boundary while the other side stays in the same cell.
+      const separateGrids = compareWith && (view?.width !== before?.width || view?.height !== before?.height)
+      if (!d && (separateGrids || p.x !== point?.x || p.y !== point?.y)) {
+        mark(within(p) ? p : undefined)
+        if (preview && within(p)) inspect(e)
+      }
       return
     }
     if (d.pan) move({ x: d.ox + e.clientX - d.x, y: d.oy + e.clientY - d.y })
@@ -215,55 +340,127 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
     if (drag.current?.id !== e.pointerId) return
     drag.current = undefined
     if (stroke.current.length) {
-      if (e.type === 'pointerup') paint(stroke.current)
-      else setGhost([])
+      if (e.type === 'pointerup') draft.push(stroke.current)
+      setGhost([])
     }
     stroke.current = []
   }
   const place = (p: Point): CSSProperties => ({ left: p.x * z, top: p.y * z, width: z, height: z })
   const needsColor = tool === 'paint' || tool === 'fill'
   return (
-    <div className="editor" role="dialog" aria-label="修像素" data-ui>
+    <dialog
+      ref={modal}
+      className={preview ? 'editor detail' : 'editor'}
+      aria-label={compareWith ? '放大对比' : preview ? '图片详情' : '修像素'}
+      data-ui
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+      onClick={(e) => {
+        if (e.target === modal.current && preview) close()
+      }}
+    >
       <div className="editor-top">
-        <button onClick={close}>
-          <ArrowLeft />
-          返回画布
-        </button>
-        <strong title={view?.name}>{view?.name}</strong>
+        {!preview && (
+          <button onClick={close} disabled={draft.saving}>
+            <ArrowLeft />
+            返回画布
+          </button>
+        )}
+        {compareWith ? (
+          <div className="compare-names">
+            <strong title={compareWith}>
+              <b>左</b>
+              {compareWith}
+              <span className="detail-size">
+                {' '}
+                {before?.width} × {before?.height}
+              </span>
+            </strong>
+            <strong title={caption}>
+              <b>右</b>
+              {caption}
+              <span className="detail-size">
+                {' '}
+                {view?.width} × {view?.height}
+              </span>
+            </strong>
+          </div>
+        ) : (
+          <strong title={caption}>{caption}</strong>
+        )}
+        {preview && !compareWith && (
+          <span className="detail-size">
+            {w} × {h}
+          </span>
+        )}
         {view?.state === 'busy' && <LoaderCircle className="spin" aria-label="整理中" />}
         <div className="spacer" />
         {spots.length > 0 && (
           <div className="pager">
-            <button aria-label="上一处疑点" onClick={() => goTo(at < 0 ? -1 : at - 1)}>
+            <button aria-label="上一处建议" onClick={() => goTo(at < 0 ? -1 : at - 1)}>
               <ChevronLeft />
             </button>
-            <span>疑点 {at < 0 ? spots.length : at + 1 + ' / ' + spots.length}</span>
-            <button aria-label="下一处疑点" onClick={() => goTo(at + 1)}>
+            <span>
+              {target
+                ? `建议 ${at + 1}/${spots.length} · ${target.area} 格 (${target.x}, ${target.y}) → ${target.change}`
+                : `${spots.length} 处建议`}
+            </span>
+            <button aria-label="下一处建议" onClick={() => goTo(target ? at + 1 : 0)}>
               <ChevronRight />
             </button>
           </div>
         )}
-        <button className="icon" title="撤销" aria-label="撤销" disabled={!undo} onClick={undo}>
-          <Undo2 />
-        </button>
-        <button className="icon" title="重做" aria-label="重做" disabled={!redo} onClick={redo}>
-          <Redo2 />
-        </button>
+        {preview ? (
+          <>
+            {startEdit && (
+              <button onClick={startEdit}>
+                <Pencil />
+                修像素
+              </button>
+            )}
+            <button className="icon" aria-label="关闭详情" title="关闭详情" onClick={close}>
+              <X />
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="icon" title="撤销" aria-label="撤销" disabled={!undo} onClick={undo}>
+              <Undo2 />
+            </button>
+            <button className="icon" title="重做" aria-label="重做" disabled={!redo} onClick={redo}>
+              <Redo2 />
+            </button>
+            <button
+              className="save-draft"
+              aria-label="保存笔触"
+              title="保存到画布 · Ctrl + S"
+              disabled={!draft.dirty || draft.saving}
+              onClick={() => void draft.commit()}
+            >
+              {draft.saving ? <LoaderCircle className="spin" /> : <Save />}
+              <span>{draft.saving ? '保存中' : draft.dirty ? '保存' : '已保存'}</span>
+            </button>
+          </>
+        )}
       </div>
       <div className="editor-body">
-        <div className="tools" role="toolbar" aria-label="像素工具">
-          {tools.map(([id, Icon, label, shortcut, hint]) => (
-            <button
-              key={id}
-              title={hint + ' · ' + shortcut}
-              aria-pressed={tool === id}
-              onClick={() => setTool(id)}
-            >
-              <Icon />
-              {label}
-            </button>
-          ))}
-        </div>
+        {!preview && (
+          <div className="tools" role="toolbar" aria-label="像素工具">
+            {tools.map(([id, Icon, label, shortcut, hint]) => (
+              <button
+                key={id}
+                title={hint + ' · ' + shortcut}
+                aria-pressed={tool === id}
+                onClick={() => setTool(id)}
+              >
+                <Icon />
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <div
           ref={canvas}
           className={'pixel-area ' + (tool === 'pan' || space ? 'grab' : 'draw')}
@@ -274,76 +471,146 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
           onLostPointerCapture={up}
           onPointerLeave={() => !drag.current && mark(undefined)}
         >
-          <div className={'pixels bg' + bg} style={{ left, top, width: w * z, height: h * z }}>
-            {src && <img className="sharp" src={src} alt="整理结果" draggable={false} />}
-            {!peek &&
-              ghost.map((e, i) => (
-                <i
-                  key={i}
-                  style={{
-                    ...place(e),
-                    background: e.color ?? (e.op === 'protect' ? '#60eab9a0' : '#ff6b5ea0'),
-                  }}
+          {compareWith ? (
+            <Split
+              a={before}
+              b={view}
+              leftLabel={compareWith}
+              rightLabel={caption}
+              width={size.w}
+              bg={bg}
+              renderImage={layer}
+            />
+          ) : (
+            <div className={'pixels bg' + bg} style={{ left, top, width: w * z, height: h * z }}>
+              {draft.dirty && draft.base.image ? (
+                <DraftCanvas
+                  image={draft.base.image}
+                  edits={draft.edits}
+                  colors={colors}
+                  width={w}
+                  height={h}
                 />
+              ) : (
+                src && (
+                  <img
+                    className="sharp"
+                    src={src}
+                    alt={preview ? '图片详情' : '整理结果'}
+                    draggable={false}
+                  />
+                )
+              )}
+              {!peek &&
+                ghost.map((e, i) => (
+                  <i
+                    key={i}
+                    style={{
+                      ...place(e),
+                      background: e.color ?? (e.op === 'protect' ? '#60eab9a0' : '#ff6b5ea0'),
+                    }}
+                  />
+                ))}
+              {tool === 'protect' &&
+                !peek &&
+                [...draft.base.edits, ...draft.edits]
+                  .filter((e) => e.op === 'protect')
+                  .map((e, i) => <i key={'p' + i} style={{ ...place(e), background: '#60eab998' }} />)}
+              {peek && (
+                <div className={'layer bg' + bg}>
+                  <Picture of={before?.image} width={before?.width} alt="原图" />
+                </div>
+              )}
+              {mesh(z)}
+              {target && !peek && <i className="suggestion" style={place(target)} />}
+              {point && !peek && (!preview || z >= 4) && <i className="mark" style={place(point)} />}
+            </div>
+          )}
+          {preview && point && samples.length > 0 && (
+            <output
+              className="pixel-readout"
+              aria-label="像素读数"
+              aria-live="off"
+              style={point.y * z + top > size.h - 92 ? { bottom: 'auto', top: 12 } : undefined}
+            >
+              {samples.map(({ value, side }) => (
+                <span key={side}>
+                  {compareWith && <b>{side[0]}</b>}
+                  {value}
+                </span>
               ))}
-            {tool === 'protect' &&
-              !peek &&
-              node.edits
-                .filter((e) => e.op === 'protect')
-                .map((e, i) => <i key={'p' + i} style={{ ...place(e), background: '#60eab998' }} />)}
-            {peek && (
-              <div className={'layer bg' + bg}>
-                <Picture of={before?.image} width={before?.width} alt="原图" />
-              </div>
-            )}
-            {grid && !peek && z >= 6 && <div className="grid" style={{ backgroundSize: `${z}px ${z}px` }} />}
-            {point && !peek && <i className="mark" style={place(point)} />}
-          </div>
-          {view?.state === 'error' && <p className="editor-error">{view.message}</p>}
+            </output>
+          )}
+          {(draft.error || view?.state === 'error') && (
+            <p role="alert" className="editor-error">
+              {draft.error || view?.message}
+            </p>
+          )}
         </div>
       </div>
       <div className="editor-foot">
-        <div className={'swatches' + (needsColor ? '' : ' quiet')} aria-label="画笔颜色">
-          {colors.map((c) => (
+        {!preview && (
+          <>
+            <div className={'swatches' + (needsColor ? '' : ' quiet')} aria-label="画笔颜色">
+              {colors.map((c) => (
+                <button
+                  key={c}
+                  title={c}
+                  aria-label={'用 ' + c + ' 画'}
+                  aria-pressed={needsColor && c === color}
+                  style={{ background: c }}
+                  onClick={() => {
+                    choose(c)
+                    if (!needsColor) setTool('paint')
+                  }}
+                />
+              ))}
+            </div>
+            <div className="spacer" />
             <button
-              key={c}
-              title={c}
-              aria-label={'用 ' + c + ' 画'}
-              aria-pressed={needsColor && c === color}
-              style={{ background: c }}
-              onClick={() => {
-                choose(c)
-                if (!needsColor) setTool('paint')
-              }}
-            />
-          ))}
-        </div>
-        <div className="spacer" />
+              disabled={!before?.image}
+              aria-pressed={peek}
+              title="按住时显示原图"
+              onPointerDown={() => setPeek(true)}
+              onPointerUp={() => setPeek(false)}
+              onPointerCancel={() => setPeek(false)}
+              onPointerLeave={() => setPeek(false)}
+              onKeyDown={(e) => e.key === 'Enter' && setPeek(true)}
+              onKeyUp={() => setPeek(false)}
+              onBlur={() => setPeek(false)}
+            >
+              <Eye />
+              按住看原图
+            </button>
+          </>
+        )}
+        {preview && <div className="spacer" />}
         <button
-          disabled={!before?.image}
-          aria-pressed={peek}
-          title="按住时显示原图"
-          onPointerDown={() => setPeek(true)}
-          onPointerUp={() => setPeek(false)}
-          onPointerLeave={() => setPeek(false)}
-          onKeyDown={(e) => e.key === 'Enter' && setPeek(true)}
-          onKeyUp={() => setPeek(false)}
-          onBlur={() => setPeek(false)}
-        >
-          <Eye />
-          按住看原图
-        </button>
-        <button
-          className="icon"
-          title="像素网格"
+          className="grid-toggle"
+          title={grid.hint}
           aria-label="像素网格"
-          aria-pressed={grid}
-          onClick={() => setGrid(!grid)}
+          aria-pressed={grid.visible}
+          disabled={!grid.available}
+          onClick={() => {
+            if (z < 2) zoomTo(2)
+            setGrid(!grid.visible)
+          }}
         >
           <Grid2x2 />
+          {grid.text}
         </button>
         <Background bg={bg} setBg={setBg} />
         <div className="zoom">
+          {preview && (
+            <button
+              className="jump-zoom"
+              aria-label={z >= 8 ? '查看原始大小' : '放大到 8 倍'}
+              title={z >= 8 ? '查看原始大小' : '放大到 8 倍'}
+              onClick={() => zoomTo(z >= 8 ? 1 : 8)}
+            >
+              {z >= 8 ? '1×' : '8×'}
+            </button>
+          )}
           <button
             className="icon"
             title="缩小"
@@ -368,6 +635,14 @@ export function PixelEditor({ node, view, before, spot, bg, setBg, paint, undo, 
           </button>
         </div>
       </div>
-    </div>
+      {draft.asking && (
+        <LeaveDialog
+          save={() => void draft.commit(true)}
+          discard={exit}
+          cancel={draft.cancel}
+          busy={draft.saving}
+        />
+      )}
+    </dialog>
   )
 }

@@ -65,7 +65,8 @@ if (!process.argv.includes('--core') && !process.argv.includes('--backend')) {
     target: 'es2022',
   })
   const js = ui.outputFiles[0].text.replace(/<\/script/gi, '<\\/script')
-  const css = (await read('src/ui/font.css')) + (await read('src/ui/style.css'))
+  const css =
+    (await read('src/ui/font.css')) + (await read('src/ui/style.css')) + (await read('src/ui/my-nodes.css'))
   const html =
     '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Pix Opt</title><style>' +
     css +
@@ -82,7 +83,9 @@ if (!process.argv.includes('--core') && !process.argv.includes('--backend')) {
   )
   let notices =
     'Third party licenses\nXprite grid-ac-rl-consensus.js is adapted for Node file URL handling on Windows.\n'
-  notices += 'Provider controls adapted from github.com/tombcato/ai-selector. See licenses/ai-selector-MIT.txt.\n'
+  notices +=
+    'Provider controls adapted from github.com/tombcato/ai-selector. See licenses/ai-selector-MIT.txt.\n'
+  notices += 'Thinning patterns adapted from scikit-image v0.25.2. See licenses/scikit-image-BSD.txt.\n'
   for (const mod of [...modules].sort()) {
     const meta = JSON.parse(await read(mod + '/package.json'))
     const files = (await readdir(mod)).filter((x) => /^licen[cs]e(?:\.(?:txt|md))?$/i.test(x))

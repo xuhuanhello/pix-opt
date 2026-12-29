@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "cross-hue",
+  "version": "1.0.0",
+  "name": "异色检查",
+  "description": "找出异色小块，逐个查看网格",
+  "base": "python",
+  "inputs": [
+    "待检查图片"
+  ],
+  "result": "spots",
+  "fields": [
+    {
+      "key": "limit",
+      "label": "最大面积（格）",
+      "type": "number",
+      "min": 1,
+      "max": 48,
+      "default": 12
+    },
+    {
+      "key": "mode",
+      "label": "色系划分",
+      "type": "select",
+      "choices": [
+        "多色角色",
+        "灰色与暖色"
+      ],
+      "default": "多色角色"
+    }
+  ]
+}

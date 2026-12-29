@@ -1,26 +1,38 @@
 import { z } from 'zod'
-import { randomUUID, createHash } from 'node:crypto'
-import { canRemember, discardKey, getKey, isPrivateKey, isSession, storeKey } from './credentials'
-import { modelListUrl, type Protocol } from './protocol'
-import { mkdir, readFile, rename, unlink, writeFile, access } from 'node:fs/promises'
-import { join } from 'node:path'
-import { checkImage, workdir } from './jobs'
+import { createHash } from 'node:crypto'
+import {
+  endpoints,
+  imageControls,
+  isLocal,
+  localTools,
+  type LocalTool,
+  modelListUrl,
+  type Protocol,
+  type ImageOptions,
+} from './protocol'
+import { readConfig, updateConfig, interval } from './config'
+export { configPath } from './config'
+import { locateTool, runLocal } from './local-tools'
+import { checkImage } from './jobs'
 import { decode, encode } from './pixels'
+const protocol = z.enum(Object.keys(endpoints) as [Protocol, ...Protocol[]])
 const entry = z
   .object({
     name: z.string().trim().min(1).max(64),
-    type: z.enum(['openai', 'a1111', 'gemini', 'chat', 'openrouter']),
-    endpoint: z.string().trim().max(2048).url('请填写完整的服务地址'),
+    type: protocol,
+    endpoint: z.string().trim().max(2048).default(''),
     model: z.string().trim().max(128).optional(),
-    keyEnv: z
-      .string()
-      .regex(/^PIX_OPT_[A-Z0-9_]+_KEY$/)
-      .optional(),
+    api_key: z.string().trim().min(1).max(4096).optional(),
     strength: z.number().min(0).max(1).default(0.28),
   })
   .strict()
   .superRefine((e, ctx) => {
-    if (!URL.canParse(e.endpoint)) return
+    if (isLocal(e.type)) {
+      if (e.api_key || (e.model && !/^[a-zA-Z0-9][\w.:/-]*$/.test(e.model)))
+        ctx.addIssue({ code: 'custom', message: '本地工具无需密钥，请检查模型 ID' })
+      return
+    }
+    if (!URL.canParse(e.endpoint)) return ctx.addIssue({ code: 'custom', message: '请填写完整的服务地址' })
     const u = new URL(e.endpoint)
     const loop = ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname)
     if (
@@ -41,97 +53,88 @@ const entry = z
       })
     if (e.type !== 'a1111' && !e.model) ctx.addIssue({ code: 'custom', message: '缺少模型名' })
   })
-export const configPath = () => join(workdir(), 'providers.json')
-export async function providers() {
-  let text: string
-  try {
-    text = await readFile(configPath(), 'utf8')
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw e
-  }
-  const arr = entry
-    .array()
-    .max(30)
-    .parse(JSON.parse(text.replace(/^\uFEFF/, '')))
+  .transform((p) => ({ ...p, endpoint: isLocal(p.type) ? endpoints[p.type].base : p.endpoint }))
+function parseProviders(input: unknown) {
+  const parsed = entry.array().max(30).safeParse(input)
+  if (!parsed.success) throw Error('模型配置格式无效，请检查服务类型、地址和模型 ID')
+  const arr = parsed.data
   if (new Set(arr.map((p) => p.name)).size !== arr.length) throw Error('模型名称重复')
   return arr
 }
+export async function providers() {
+  return parseProviders((await readConfig()).providers)
+}
 
 type Provider = z.infer<typeof entry>
-const binding = (e: Provider) => JSON.stringify([e.type, e.endpoint])
 const stamp = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 async function describe(p: Provider) {
-  const { keyEnv, ...fields } = p
-  const auth = !keyEnv ? 'none' : isPrivateKey(keyEnv) ? (isSession(keyEnv) ? 'session' : 'windows') : 'env'
-  let ready = true
-  if (keyEnv && auth === 'env') ready = !!process.env[keyEnv]
-  if (keyEnv && auth === 'windows')
-    ready =
-      canRemember &&
-      (await access(join(workdir(), 'keys', keyEnv + '.bin')).then(
-        () => true,
-        () => false,
-      ))
-  return { ...fields, auth, ready, version: stamp(p) }
+  const { api_key, ...fields } = p
+  const ready = !isLocal(p.type) || !!(await locateTool(p.type))
+  return { ...fields, hasKey: !!api_key, ready, version: stamp(p) }
 }
 export async function publicProviders() {
   return Promise.all((await providers()).map(describe))
 }
-export async function preferences() {
-  const items = await providers()
-  return { profiles: await Promise.all(items.map(describe)), canRemember, stamp: stamp(items) }
+export async function preferences(includeTools = false) {
+  const config = await readConfig()
+  const items = parseProviders(config.providers)
+  const installed = includeTools
+    ? (
+        await Promise.all(
+          (Object.keys(localTools) as LocalTool[]).map(async (type) =>
+            (await locateTool(type)) ? type : null,
+          ),
+        )
+      ).filter(Boolean)
+    : undefined
+  return {
+    installed,
+    profiles: await Promise.all(items.map(describe)),
+    stamp: stamp(items),
+    autosaveSeconds: config.autosave_seconds,
+  }
 }
-const draft = z
-  .object({
-    stamp: z.string(),
-    old: z.string().optional(),
+export async function saveInterval(input: unknown) {
+  const seconds = interval.parse(input)
+  await updateConfig((config) => {
+    parseProviders(config.providers)
+    config.autosave_seconds = seconds
+  })
+  return { autosaveSeconds: seconds }
+}
+const identity = z.object({ old: z.string().optional(), stamp: z.string() })
+const draft = identity
+  .extend({
     profile: z
       .object({
         name: z.string(),
-        type: z.enum(['openai', 'chat', 'openrouter', 'gemini', 'a1111']),
+        type: protocol,
         endpoint: z.string(),
         model: z.string().optional(),
         strength: z.number().optional(),
       })
       .strict(),
-    auth: z.enum(['none', 'keep', 'env', 'windows', 'session']),
     secret: z.string().trim().max(4096).optional(),
-    env: z.string().trim().optional(),
   })
   .strict()
-function validate(input: unknown, test = false) {
-  const args = draft.parse(input)
-  const model = args.profile.model || (test ? 'discovery' : undefined)
-  const provider = entry.parse({
-    ...args.profile,
-    name: args.profile.name.trim() || (test ? 'discovery' : ''),
-    model,
-  })
-  if (args.auth === 'env') {
-    if (!args.env?.match(/^PIX_OPT_[A-Z0-9_]+_KEY$/) || isPrivateKey(args.env))
-      throw Error('环境变量名应为 PIX_OPT_名称_KEY')
-    provider.keyEnv = args.env
-  }
-  if (['windows', 'session'].includes(args.auth) && (!args.secret || /[\r\n]/.test(args.secret)))
-    throw Error('请填写有效的 API 密钥')
-  return { args, provider }
-}
-function existing(items: Provider[], args: { old?: string; stamp: string }) {
-  if (args.stamp !== stamp(items)) throw Error('配置已变化，请重新打开设置')
+function existing(items: Provider[], args: z.infer<typeof identity>) {
+  if (args.stamp !== stamp(items)) throw Error('设置已变化，请重新打开设置')
   const old = items.find((p) => p.name === args.old)
   if (args.old && !old) throw Error('找不到原配置')
   return old
 }
-function keepKey(provider: Provider, old?: Provider) {
-  if (!old?.keyEnv || binding(provider) !== binding(old)) throw Error('协议或地址已变化，请重新指定凭据')
-  provider.keyEnv = old.keyEnv
-}
-async function keyFor(cfg: Provider) {
-  if (!cfg.keyEnv) return ''
-  const key = await getKey(cfg.keyEnv, binding(cfg))
-  if (!key) throw Error('密钥不可用，请在设置中重新配置')
-  return key
+function profile(input: unknown, old?: Provider, test = false) {
+  const { profile: p, secret } = draft.parse(input)
+  if (secret === undefined && old?.api_key && (p.type !== old.type || p.endpoint !== old.endpoint))
+    throw Error('地址已变化，请重新输入密钥')
+  const key = secret === undefined ? old?.api_key : secret
+  if (key && /[\r\n]/.test(key)) throw Error('请填写有效密钥')
+  return entry.parse({
+    ...p,
+    name: p.name.trim() || (test ? 'discovery' : ''),
+    model: p.model || (test ? 'discovery' : undefined),
+    api_key: key || undefined,
+  })
 }
 function authHeaders(type: Protocol, key: string): Record<string, string> {
   if (!key) return {}
@@ -168,10 +171,10 @@ async function request(url: string, opts: RequestInit, limit: number, timeout: n
   }
 }
 export async function discover(input: unknown) {
-  const { args, provider } = validate(input, true)
-  const old = existing(await providers(), args)
-  if (args.auth === 'keep') keepKey(provider, old)
-  const key = ['windows', 'session'].includes(args.auth) ? args.secret! : await keyFor(provider)
+  const old = existing(await providers(), identity.parse(input))
+  const provider = profile(input, old, true)
+  if (isLocal(provider.type)) throw Error('本地工具使用 CLI 模型设置')
+  const key = provider.api_key || ''
   const url = modelListUrl(provider.type, provider.endpoint)
   if (new URL(url).origin !== new URL(provider.endpoint).origin) throw Error('请检查模型列表地址')
   const ans = await request(
@@ -195,46 +198,31 @@ export async function discover(input: unknown) {
   return { models: [...names] }
 }
 export async function writeProvider(input: unknown, remove = false) {
-  await mkdir(workdir(), { recursive: true, mode: 0o700 })
-  const path = configPath(),
-    lock = path + '.lock',
-    tmp = path + '.' + randomUUID() + '.tmp'
-  await writeFile(lock, '', { flag: 'wx', mode: 0o600 }).catch(() => {
-    throw Error('配置正在写入或目录不可写')
-  })
-  let fresh: string | undefined
-  try {
-    const items = await providers()
-    const args = remove
-      ? z
-          .object({ old: z.string().min(1), stamp: z.string() })
-          .strict()
-          .parse(input)
-      : draft.parse(input)
-    const old = existing(items, args)
+  await updateConfig((config) => {
+    const items = parseProviders(config.providers)
+    const old = existing(items, identity.parse(input))
     const at = old ? items.indexOf(old) : items.length
-    if (remove) items.splice(at, 1)
-    else {
-      const { args, provider } = validate(input)
-      if (items.some((p) => p !== old && p.name === provider.name)) throw Error('已存在同名服务')
-      if (at >= 30) throw Error('最多保存 30 个配置')
-      if (args.auth === 'keep') keepKey(provider, old)
-      if (args.auth === 'session' || args.auth === 'windows') {
-        fresh = await storeKey(args.secret!, binding(provider), args.auth === 'windows')
-        provider.keyEnv = fresh
-      }
-      items[at] = provider
+    if (remove) {
+      if (!old) throw Error('找不到原配置')
+      items.splice(at, 1)
+    } else {
+      const next = profile(input, old)
+      if (items.some((p) => p !== old && p.name === next.name)) throw Error('已存在同名服务')
+      if (at >= 30) throw Error('最多保存 30 个服务')
+      items[at] = next
     }
-    await writeFile(tmp, JSON.stringify(items, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
-    await rename(tmp, path)
-    fresh = undefined
-    if (old?.keyEnv && !items.some((p) => p.keyEnv === old.keyEnv)) await discardKey(old.keyEnv)
-    return await preferences()
-  } finally {
-    if (fresh) await discardKey(fresh)
-    await unlink(tmp).catch(() => {})
-    await unlink(lock).catch(() => {})
-  }
+    config.providers = items.map((p) =>
+      Object.fromEntries(
+        Object.entries(p).filter(
+          ([k, v]) =>
+            v !== undefined &&
+            (k !== 'strength' || p.type === 'a1111') &&
+            !(k === 'endpoint' && isLocal(p.type)),
+        ),
+      ),
+    )
+  })
+  return preferences(true)
 }
 export async function compare(
   name: string,
@@ -242,21 +230,40 @@ export async function compare(
   image: Buffer,
   prompt: string,
   version?: string,
+  options: ImageOptions = {},
 ) {
   const cfg = (await providers()).find((x) => x.name === name)
   if (!cfg || cfg.endpoint !== endpoint || (version && stamp(cfg) !== version))
     throw Error('模型配置已变更，请重新确认地址')
   if (!prompt?.trim() || prompt.length > 4000) throw Error('提示词长度应为 1–4000 字符')
-  const headers = authHeaders(cfg.type, await keyFor(cfg))
+  if (
+    options.model &&
+    (cfg.type !== 'gemini-api-cli' || !endpoints['gemini-api-cli'].models.includes(options.model))
+  )
+    throw Error('请重新选择模型')
+  const model = options.model || cfg.model
+  const controls = imageControls({ type: cfg.type, model })
+  if (
+    (options.size && !controls.sizes.includes(options.size)) ||
+    (options.aspect && !controls.aspects.includes(options.aspect))
+  )
+    throw Error('当前模型不支持该尺寸或比例')
+  const headers = authHeaders(cfg.type, cfg.api_key || '')
   // Re-encode to exclude metadata. Only send the selected image and prompt.
   const original = decode(image)
   const png = encode(original)
+  if (isLocal(cfg.type)) {
+    const bytes = checkImage(await runLocal(cfg.type, png, prompt, model, options))
+    decode(bytes)
+    return bytes
+  }
   let body: FormData | string
   if (cfg.type === 'openai') {
     body = new FormData()
     body.set('model', cfg.model!)
     body.set('prompt', prompt)
     body.set('n', '1')
+    if (options.size) body.set('size', options.size)
     body.set('image', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'sprite.png')
   } else if (cfg.type === 'openrouter') {
     headers['Content-Type'] = 'application/json'
@@ -275,7 +282,13 @@ export async function compare(
       cfg.type === 'gemini'
         ? {
             contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: 'image/png', data } }] }],
-            generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+            generationConfig: {
+              responseModalities: ['TEXT', 'IMAGE'],
+              imageConfig:
+                options.aspect || options.size
+                  ? { aspectRatio: options.aspect, imageSize: options.size }
+                  : undefined,
+            },
           }
         : {
             model: cfg.model,
@@ -294,12 +307,16 @@ export async function compare(
   } else {
     headers['Content-Type'] = 'application/json'
     const side = (x: number) => Math.max(64, Math.min(1536, Math.round(x / 8) * 8))
+    const [width, height] = options.size?.split('x').map(Number) ?? [
+      side(original.width),
+      side(original.height),
+    ]
     body = JSON.stringify({
       init_images: [png.toString('base64')],
       prompt,
       denoising_strength: cfg.strength,
-      width: side(original.width),
-      height: side(original.height),
+      width,
+      height,
       batch_size: 1,
       n_iter: 1,
       save_images: false,

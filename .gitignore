@@ -7,6 +7,7 @@ node_modules/
 pix-opt-output/
 HANDOFF.MD
 *.local.json
-providers.json
+config.toml
+.pixopt/
 *.pix.json
 *.pix*.png

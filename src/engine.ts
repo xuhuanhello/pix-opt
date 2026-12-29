@@ -1,3 +1,5 @@
+import { around, paint } from './paint'
+import { polishArmor, refine } from './refine'
 import { boundary, decode, encode, info, packed, unpack } from './pixels'
 import { resample } from './grid'
 import { distance, family, lab, match, paletteFor } from './colors'
@@ -8,7 +10,6 @@ import {
   num,
   presetSchema,
   VERSION,
-  type Edit,
   type Preset,
   type Report,
   type Spot,
@@ -16,26 +17,6 @@ import {
 import { createHash } from 'node:crypto'
 import { parentPort } from 'node:worker_threads'
 
-const dirs = [
-  [-1, 0],
-  [1, 0],
-  [0, -1],
-  [0, 1],
-  [-1, -1],
-  [1, 1],
-  [-1, 1],
-  [1, -1],
-]
-function around(i: number, w: number, h: number, diagonal = false) {
-  const a: number[] = [],
-    x = i % w,
-    y = (i - x) / w
-  for (let k = 0; k < (diagonal ? 8 : 4); k++) {
-    const [dx, dy] = dirs[k]
-    if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h) a.push(i + dy * w + dx)
-  }
-  return a
-}
 function trim(raw: Int32Array, w: number, hold: Uint8Array) {
   const h = raw.length / w,
     b = boundary(raw, w)
@@ -193,7 +174,15 @@ function inlays(buf: Int32Array, w: number, edge: Uint8Array, hold: Uint8Array) 
   }
 }
 // Resolve a seam once on one side. Wide dark interiors remain filled.
-function seams(buf: Int32Array, w: number, edge: Uint8Array, pal: number[], hold: Uint8Array, mech: boolean) {
+function seams(
+  buf: Int32Array,
+  w: number,
+  edge: Uint8Array,
+  pal: number[],
+  hold: Uint8Array,
+  mech: boolean,
+  black = false,
+) {
   const h = buf.length / w,
     out = buf.slice()
   const dark = pal.filter((v) => v !== 0).sort((a, b) => lab(a)[0] - lab(b)[0])[0] ?? 0
@@ -249,7 +238,7 @@ function seams(buf: Int32Array, w: number, edge: Uint8Array, pal: number[], hold
         continue
       if (distance(lab(buf[i]), lab(buf[j])) < 0.019) continue
       const k = lab(buf[i])[0] < lab(buf[j])[0] ? i : j
-      out[k] = warm(types[k]) ? brown : dark
+      out[k] = black ? 0 : warm(types[k]) ? brown : dark
     }
   }
   buf.set(out)
@@ -261,16 +250,36 @@ function material(c: number) {
   return f === 4 ? 3 : f
 }
 function clean(buf: Int32Array, raw: Int32Array, w: number, p: Preset, hold: Uint8Array) {
+  if (p.noise === 'off') return 0
   const h = buf.length / w,
     q = new Int32Array(buf.length),
     seen = new Uint8Array(buf.length)
   const types = Uint8Array.from(raw, material)
-  const spots: Spot[] = []
-  let candidates = 0,
-    replaced = 0
-  if (p.noise === 'off') return { spots, candidates, replaced }
+  let replaced = 0
   for (let start = 0; start < buf.length; start++) {
     const f = types[start]
+    // A red speck can merge with a gold face in the material flood. Require a
+    // completely flat original ring so diagonal strokes and gradients survive.
+    const left = start - 1
+    if (
+      f >= 2 &&
+      types[left] === f &&
+      !hold[start] &&
+      buf[start] > 0 &&
+      buf[left] > 0 &&
+      buf[start] !== buf[left]
+    ) {
+      const ring = around(start, w, h, true)
+      if (
+        ring.length === 8 &&
+        ring.every((j) => raw[j] === raw[left] && buf[j] === buf[left]) &&
+        lab(raw[start])[0] <= 0.88 &&
+        distance(lab(raw[start]), lab(raw[left])) > 0.042
+      ) {
+        buf[start] = buf[left]
+        replaced++
+      }
+    }
     if (f === 0 || seen[start]) continue
     let n = 1
     seen[start] = 1
@@ -304,49 +313,73 @@ function clean(buf: Int32Array, raw: Int32Array, w: number, p: Preset, hold: Uin
     if (other < 2 || other * 2 < neighbors.size) continue
     const [c, votes] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]
     const bright = lab(raw[start])[0] > 0.88 || (buf[start] === 0 && p.outline !== 'keep')
+    // Quantization can disguise a blue/green fleck as steel. Only expand removal to
+    // compact groups in a uniform field, never to runs, corners of the canvas or diagonals.
+    const blob =
+      p.refine &&
+      f >= 5 &&
+      material(c) !== f &&
+      n >= 2 &&
+      n <= 4 &&
+      votes === neighbors.size &&
+      q.subarray(0, n).every((i, _, group) => {
+        const x = i % w,
+          y = (i - x) / w
+        return (
+          x > 0 &&
+          x < w - 1 &&
+          y > 0 &&
+          y < h - 1 &&
+          group.every((j) => Math.abs(x - (j % w)) <= 1 && Math.abs(y - Math.floor(j / w)) <= 1) &&
+          lab(raw[i])[0] <= 0.88 &&
+          distance(lab(raw[i]), lab(c)) > 0.042
+        )
+      })
     const obvious =
-      n === 1 &&
-      votes >= 7 &&
       buf[start] !== c &&
-      neighbors.size === 8 &&
-      !bright &&
-      distance(lab(raw[start]), lab(c)) > 0.042
-    if (f === 1 && (!obvious || diagonal)) continue
-    // Background compression can look like many different hues even when
-    // they already resolved to the same material in the final palette.
-    if (p.background === 'edge' && !obvious && material(buf[start]) === material(c)) continue
-    const kind = protectedPixel ? 'protected' : diagonal ? 'diagonal' : obvious ? 'outlier' : 'detail'
-    const spot: Spot = { x: start % w, y: Math.floor(start / w), area: n, color: hex(buf[start]), kind }
-    candidates++
-    if (kind === 'outlier' && p.noise === 'clean') {
-      buf[start] = c
-      spot.change = hex(c)
-      replaced++
-    }
-    if (spots.length < 250) spots.push(spot)
+      (blob ||
+        (n === 1 &&
+          votes >= 7 &&
+          neighbors.size === 8 &&
+          !bright &&
+          distance(lab(raw[start]), lab(c)) > 0.042))
+    if (!obvious || diagonal || protectedPixel) continue
+    for (let t = 0; t < n; t++) buf[q[t]] = c
+    replaced++
   }
-  return { spots, candidates, replaced }
+  return replaced
 }
-function paint(buf: Int32Array, w: number, edits: Edit[], pal: number[]) {
-  for (const edit of edits) {
-    if (edit.op === 'protect') continue
-    const at = edit.y * w + edit.x,
-      target = buf[at]
-    const color = edit.op === 'erase' || edit.op === 'cut' ? -1 : num(edit.color || '#000000')
-    if (color >= 0 && !pal.includes(color)) throw Error('手绘颜色必须在当前色卡中')
-    if (target === color) continue
-    buf[at] = color
-    if (edit.op !== 'fill' && edit.op !== 'cut') continue
-    const stack = [at]
-    while (stack.length) {
-      const i = stack.pop()!
-      for (const j of around(i, w, buf.length / w))
-        if (buf[j] === target) {
-          buf[j] = color
-          stack.push(j)
-        }
+
+// A small region can be deliberate, or two passes may cancel each other.
+// Group only actual, adjacent before → after pairs, after applying the user's edits.
+function suggestions(before: Int32Array, after: Int32Array, w: number) {
+  const spots: Spot[] = [],
+    h = before.length / w
+  const seen = new Uint8Array(before.length)
+  let candidates = 0
+  for (let i = 0; i < before.length; i++) {
+    if (seen[i] || before[i] < 0 || after[i] < 0 || before[i] === after[i]) continue
+    const group = [i]
+    seen[i] = 1
+    for (const cell of group) {
+      for (const j of around(cell, w, h, true)) {
+        if (seen[j] || before[j] !== before[i] || after[j] !== after[i]) continue
+        seen[j] = 1
+        group.push(j)
+      }
     }
+    candidates++
+    if (spots.length < 250)
+      spots.push({
+        x: i % w,
+        y: Math.floor(i / w),
+        area: group.length,
+        color: hex(before[i]),
+        change: hex(after[i]),
+        kind: group.length === 1 ? 'outlier' : 'detail',
+      })
   }
+  return { spots, candidates }
 }
 // A canvas switches between pictures, so keep the last few sampled grids.
 type Sampled = { image: Awaited<ReturnType<typeof resample>>; meta: Report['input'] }
@@ -357,7 +390,7 @@ export async function processImage(bytes: Buffer, settings: unknown, actions: un
   const start = performance.now()
   const key = createHash('sha256')
     .update(bytes)
-    .update(JSON.stringify([p.background, p.grid, p.width, p.height]))
+    .update(JSON.stringify([p.background, p.grid, p.width, p.height, p.refine && p.noise !== 'off']))
     .digest('hex')
   let cache = grids.get(key)
   if (!cache) {
@@ -408,18 +441,36 @@ export async function processImage(bytes: Buffer, settings: unknown, actions: un
               : map(v),
   )
   const pass = matches && p.tones === 3 && p.palette.length > 0 && raw.every((v, i) => !b[i] || v === 0)
-  if (!pass && p.outline === 'parts') seams(buf, w, b, pal, hold, mech)
+  const parts = p.outline === 'parts'
+  const beforeBlack = parts && p.blackSeams ? buf.slice() : undefined
+  if (beforeBlack) seams(buf, w, b, pal, hold, false, true)
+  else if (!pass && parts && !p.refine) seams(buf, w, b, pal, hold, mech)
   if (!pass) faces(buf, w, p, hold)
-  const noise = clean(buf, raw, w, p, hold)
+  const fullArmor = mech && MECH.every((c) => set.has(num(c)))
+  let preview: Int32Array<ArrayBuffer> | undefined
+  if (parts && (p.blackSeams || (p.refine && !pass))) {
+    const detail = refine(buf, raw, w, b, hold, beforeBlack, fullArmor, p.noise, cache.image.crisp)
+    preview = detail.preview
+    steps.push('收细接缝，邻近色面补入 ' + detail.changed + ' 格')
+    if (detail.isolated && !preview) steps.push('合并孤立色点 ' + detail.isolated + ' 格')
+  }
+  if (!preview && p.noise === 'review') preview = buf.slice()
+  const replaced = clean(buf, raw, w, p, hold)
+  if (parts && p.refine && !p.blackSeams && p.noise !== 'off' && fullArmor) {
+    polishArmor(buf, w, hold, p, steps)
+  }
   paint(buf, w, edits, pal)
-  const frame = unpack(buf, w),
-    output = info(frame, buf)
+  if (preview) paint(preview, w, edits, pal)
+  const noise = preview ? suggestions(preview, buf, w) : { spots: [], candidates: 0 }
+  const result = preview ?? buf
+  const frame = unpack(result, w),
+    output = info(frame, result)
   if (!output.visible) throw Error('修正后没有可见像素')
   if (output.colors > p.maxColors || output.soft > 0) throw Error('导出校验失败')
   if (output.missed && p.outline !== 'keep') steps.push('保护或手绘覆盖了部分外缘')
   if (output.solidBlack) steps.push('请检查纯黑区域与细小连接处')
   if (!output.edge) steps.push('没有透明边界，可尝试去底')
-  if (noise.candidates > noise.spots.length) steps.push('仅列出前 250 处疑点')
+  if (noise.candidates > noise.spots.length) steps.push('仅列出前 250 处建议')
   const png = encode(frame)
   const report: Report = {
     version: VERSION,
@@ -429,6 +480,7 @@ export async function processImage(bytes: Buffer, settings: unknown, actions: un
     grid,
     steps,
     ...noise,
+    replaced: preview ? 0 : replaced,
     trimmed,
     ms: Math.round(performance.now() - start),
   }

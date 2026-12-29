@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const VERSION = '0.2.0'
+export const VERSION = '0.3.0'
 export const MECH = [
   '#000000',
   '#16161C',
@@ -34,6 +34,8 @@ export const presetSchema = z
     palette: z.array(color).max(20).default(MECH),
     locked: z.array(color).max(20).default([]),
     outline: z.enum(['parts', 'outer', 'keep']).default('parts'),
+    refine: z.boolean().default(false),
+    blackSeams: z.boolean().default(false),
     tones: z.number().int().min(1).max(3).default(3),
     noise: z.enum(['off', 'review', 'clean']).default('clean'),
     island: z.number().int().min(1).max(48).default(12),
@@ -50,6 +52,7 @@ export const presetSchema = z
   })
 export type Preset = z.output<typeof presetSchema>
 export const defaults = presetSchema.parse({})
+export const refined = presetSchema.parse({ name: '机甲精修', refine: true })
 export const editSchema = z
   .object({
     x: z.number().int().nonnegative(),
@@ -76,6 +79,7 @@ export type Info = {
   black: number
   edge: number
   solidBlack: number
+  isolated: number
   missed: number
 }
 export type Report = {

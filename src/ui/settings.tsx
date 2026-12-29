@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import {
+  Clock3,
   Plus,
   X,
   Trash2,
@@ -11,21 +12,28 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { rpc, type Profile } from './bridge'
-import { endpoints, resolveEndpoint, modelListUrl, type Protocol } from '../protocol'
+import { endpoints, isLocal, localTools, resolveEndpoint, modelListUrl, type Protocol } from '../protocol'
 import { AuthInput, BaseUrlInput, ModelSelect, ProviderSelect } from './selector'
 
 const choices = (Object.keys(endpoints) as Protocol[]).map((id) => ({
   id,
   name: endpoints[id].title,
-  baseUrl: endpoints[id].base,
-  needsApiKey: true,
+  baseUrl: isLocal(id) ? '本机 · ' + localTools[id].command : endpoints[id].base,
+  needsApiKey: !isLocal(id),
 }))
-type Prefs = { stamp: string; canRemember: boolean; profiles: Profile[] }
-type Props = { selected: string; close: () => void; onChange: (p: Profile[], name: string) => void }
-export default function ProviderSettings({ selected, close, onChange }: Props) {
+type Prefs = { stamp: string; autosaveSeconds: number; installed: string[]; profiles: Profile[] }
+const general = ':general:'
+type Props = {
+  selected?: string
+  onInterval: (seconds: number) => void
+  config: string
+  close: () => void
+  onChange: (p: Profile[], name: string) => void
+}
+export default function ProviderSettings({ selected, close, onChange, config, onInterval }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [prefs, set] = useState<Prefs>(),
-    [current, select] = useState(selected),
+    [current, select] = useState(selected ?? general),
     [busy, working] = useState(false),
     [dirty, mark] = useState(false)
   const [error, fail] = useState(''),
@@ -36,7 +44,13 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
     rpc({ op: 'preferences' })
       .then((data: Prefs) => {
         set(data)
-        select(data.profiles.find((p) => p.name === selected)?.name ?? data.profiles[0]?.name ?? '')
+        select(
+          selected === undefined
+            ? general
+            : selected === ''
+              ? ''
+              : (data.profiles.find((p) => p.name === selected)?.name ?? data.profiles[0]?.name ?? ''),
+        )
       })
       .catch((e) => fail(e.message))
   }
@@ -63,7 +77,7 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
   return (
     <dialog
       ref={dialog}
-      aria-label="模型服务"
+      aria-label="设置"
       className="settings"
       onCancel={(e) => {
         e.preventDefault()
@@ -72,7 +86,7 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
     >
       <div className="settings-top">
         <Settings2 />
-        <h2>模型服务</h2>
+        <h2>设置</h2>
         <div className="spacer" />
         <button aria-label="关闭设置" title="关闭设置" disabled={busy} onClick={exit}>
           <X />
@@ -110,6 +124,15 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
         <div className="settings-body" inert={pending !== null}>
           <div className="providers">
             <button
+              disabled={busy}
+              onClick={() => navigate(general)}
+              className={current === general ? 'selected' : ''}
+            >
+              <Settings2 />
+              通用设置
+            </button>
+            <h3>模型服务</h3>
+            <button
               disabled={busy || !current}
               onClick={() => navigate('')}
               className={'new-service ' + (!current ? 'selected' : '')}
@@ -130,26 +153,132 @@ export default function ProviderSettings({ selected, close, onChange }: Props) {
               </button>
             ))}
           </div>
-          <Editor
-            key={current}
-            prefs={prefs}
-            old={old}
-            busy={busy}
-            working={working}
-            mark={mark}
-            exit={exit}
-            changed={(data, name, deleted) => {
-              mark(false)
-              set(data)
-              onChange(data.profiles, name)
-              select(name)
-              if (!deleted) close()
-            }}
-          />
+          {current === general ? (
+            <General
+              config={config}
+              prefs={prefs}
+              busy={busy}
+              mark={mark}
+              working={working}
+              exit={exit}
+              save={(seconds) => {
+                onInterval(seconds)
+                close()
+              }}
+            />
+          ) : (
+            <Editor
+              key={current}
+              prefs={prefs}
+              old={old}
+              busy={busy}
+              working={working}
+              mark={mark}
+              exit={exit}
+              changed={(data, name, deleted) => {
+                mark(false)
+                set(data)
+                onChange(data.profiles, name)
+                select(name)
+                if (!deleted) close()
+              }}
+            />
+          )}
         </div>
       )}
       {!prefs && !error && <div className="discard">读取中…</div>}
     </dialog>
+  )
+}
+function General({
+  prefs,
+  config,
+  save,
+  mark,
+  busy,
+  working,
+  exit,
+}: Omit<EditorProps, 'old' | 'changed'> & { config: string; save: (s: number) => void }) {
+  const [seconds, set] = useState(String(prefs.autosaveSeconds)),
+    [error, fail] = useState('')
+  async function apply() {
+    working(true)
+    try {
+      const result = await rpc({ op: 'saveInterval', input: Number(seconds) })
+      save(result.autosaveSeconds)
+    } catch (e: any) {
+      fail(e.message)
+    } finally {
+      working(false)
+    }
+  }
+  return (
+    <div className="provider-editor">
+      <div className="editor-scroll general">
+        <div className="service-name">
+          <Clock3 />
+          <strong>流程与笔触</strong>
+        </div>
+        <label className="setting-line">
+          自动保存间隔
+          <span className="seconds">
+            <input
+              aria-label="自动保存间隔"
+              type="number"
+              min={0}
+              max={3600}
+              step={1}
+              value={seconds}
+              disabled={busy}
+              onChange={(e) => {
+                set(e.target.value)
+                mark(true)
+              }}
+            />
+            秒
+          </span>
+        </label>
+        <div className="intervals">
+          {[0, 30, 60, 180, 300].map((s) => (
+            <button
+              key={s}
+              disabled={busy}
+              aria-pressed={seconds === String(s)}
+              onClick={() => {
+                set(String(s))
+                mark(s !== prefs.autosaveSeconds)
+              }}
+            >
+              {s === 0 ? '仅手动' : s < 60 ? s + ' 秒' : s / 60 + ' 分钟'}
+            </button>
+          ))}
+        </div>
+        <small>只保存有改动的流程和笔触。Ctrl + S 可立即保存。</small>
+        <div className="config-path">
+          <strong>配置文件</strong>
+          <code>{config}</code>
+        </div>
+      </div>
+      {error && (
+        <div className="service-error" role="alert">
+          {error}
+        </div>
+      )}
+      <div className="settings-actions">
+        <div className="spacer" />
+        <button disabled={busy} onClick={exit}>
+          取消
+        </button>
+        <button
+          className="primary"
+          disabled={busy || !seconds || !Number.isInteger(+seconds) || +seconds < 0 || +seconds > 3600}
+          onClick={apply}
+        >
+          <Check />
+          保存设置
+        </button>
+      </div>
+    </div>
   )
 }
 type EditorProps = {
@@ -171,8 +300,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
   const [showTypes, openTypes] = useState(false),
     [showModels, openModels] = useState(false)
   const [secret, setSecret] = useState(''),
-    [env, setEnv] = useState(''),
-    [auth, setAuth] = useState(old ? (old.auth === 'none' ? 'none' : 'keep') : 'session')
+    [clearKey, clear] = useState(false)
   const [models, received] = useState<string[]>([]),
     [note, status] = useState(''),
     [error, fail] = useState(''),
@@ -180,11 +308,11 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
   const endpoint = resolveEndpoint(type, address, full)
   const provider = choices.find((x) => x.id === type)!
   const same = old && old.endpoint === endpoint && old.type === type
-  const canKeep = same && old.auth !== 'none'
-  const keyMethod = auth === 'keep' && !canKeep ? 'session' : auth
+  const local = isLocal(type) ? localTools[type] : undefined
+  const keep = same && old.hasKey && !clearKey
   const list = modelListUrl(type, endpoint)
   const entry = {
-    name: name.trim(),
+    name: name.trim() || local?.title || '',
     type,
     endpoint,
     model: model.trim() || undefined,
@@ -192,11 +320,9 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
   }
   const input = {
     profile: entry,
-    auth: keyMethod,
+    secret: keep && !secret ? undefined : secret,
     stamp: prefs.stamp,
     old: old?.name,
-    ...(['session', 'windows'].includes(keyMethod) ? { secret } : {}),
-    ...(keyMethod === 'env' ? { env } : {}),
   }
   function dirty() {
     mark(true)
@@ -216,8 +342,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
     setFull(false)
     setModel('')
     setSecret('')
-    setEnv('')
-    setAuth(value === 'a1111' ? 'none' : 'session')
+    clear(false)
     clearTest()
   }
   async function act(op: 'saveProvider' | 'removeProvider' | 'discover') {
@@ -233,12 +358,8 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
         fail('请填写完整的服务地址')
         return
       }
-      if (type !== 'a1111' && !model.trim() && op === 'saveProvider') {
+      if (!local && type !== 'a1111' && !model.trim() && op === 'saveProvider') {
         fail('请选择或输入模型 ID')
-        return
-      }
-      if (['session', 'windows'].includes(keyMethod) && !secret.trim()) {
-        fail('请输入 API 密钥，或选择其他鉴权方式')
         return
       }
     }
@@ -276,7 +397,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
             <input
               value={name}
               maxLength={64}
-              placeholder="例如 角色上色"
+              placeholder={local?.title || '例如 角色上色'}
               onChange={(e) => {
                 rename(e.target.value)
                 dirty()
@@ -290,102 +411,88 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
             isOpen={showTypes}
             setIsOpen={openTypes}
           />
-          <div className="apmsu-field">
-            <div className="setting-line">
-              <label>接口地址</label>
-              <div className="url-kind">
-                {[false, true].map((f) => (
-                  <button
-                    key={String(f)}
-                    aria-pressed={f === full}
-                    onClick={() => {
-                      if (f === full) return
-                      const suffix = endpoints[type].path
-                      setAddress(
-                        f
-                          ? endpoint
-                          : endpoint.endsWith(suffix)
-                            ? endpoint.slice(0, -suffix.length)
-                            : address,
-                      )
-                      setFull(f)
-                      dirty()
-                    }}
-                  >
-                    {f ? '完整端点' : '基础地址'}
-                  </button>
-                ))}
-              </div>
+          {local ? (
+            <div className="tool-info">
+              <strong className={prefs.installed.includes(type) ? 'connected' : ''}>
+                {prefs.installed.includes(type) ? '已检测到 ' : '未找到 '}
+                {local.command}
+              </strong>
+              <small>{local.hint}</small>
             </div>
-            <BaseUrlInput
-              provider={provider}
-              baseUrl={address}
-              onChange={(v) => {
-                if (resolveEndpoint(type, v, full) !== endpoint) setSecret('')
-                setAddress(v)
-                clearTest()
-              }}
-            />
-            {!full && endpoint && (
-              <code>
-                <ChevronRight />
-                {endpoint}
-              </code>
-            )}
-            {type === 'gemini' && full && <small>使用 {'{model}'} 作为模型占位符</small>}
-          </div>
-          <label className="apmsu-field">
-            <span>鉴权方式</span>
-            <select
-              value={keyMethod}
-              onChange={(e) => {
-                setAuth(e.target.value)
-                setSecret('')
-                clearTest()
-              }}
-            >
-              {canKeep && (
-                <option value="keep">
-                  保留已有凭据
-                  {!old.ready
-                    ? '（暂不可用）'
-                    : old.auth === 'env'
-                      ? ' · 环境变量'
-                      : old.auth === 'windows'
-                        ? ' · Windows'
-                        : ' · 本次服务'}
-                </option>
-              )}
-              <option value="session">API 密钥 · 仅本次服务</option>
-              {prefs.canRemember && <option value="windows">API 密钥 · Windows 加密保存</option>}
-              <option value="env">环境变量</option>
-              <option value="none">无需密钥</option>
-            </select>
-          </label>
-          {['session', 'windows'].includes(keyMethod) && (
-            <AuthInput
-              provider={provider}
-              apiKey={secret}
-              onChange={(v) => {
-                setSecret(v)
-                clearTest()
-              }}
-            />
-          )}
-          {keyMethod === 'env' && (
-            <label className="apmsu-field">
-              <span>环境变量名称</span>
-              <input
-                placeholder="PIX_OPT_EDIT_KEY"
-                value={env}
-                onChange={(e) => {
-                  setEnv(e.target.value)
+          ) : (
+            <>
+              <div className="apmsu-field">
+                <div className="setting-line">
+                  <label>接口地址</label>
+                  <div className="url-kind">
+                    {[false, true].map((f) => (
+                      <button
+                        key={String(f)}
+                        aria-pressed={f === full}
+                        onClick={() => {
+                          if (f === full) return
+                          const suffix = endpoints[type].path
+                          setAddress(
+                            f
+                              ? endpoint
+                              : endpoint.endsWith(suffix)
+                                ? endpoint.slice(0, -suffix.length)
+                                : address,
+                          )
+                          setFull(f)
+                          dirty()
+                        }}
+                      >
+                        {f ? '完整端点' : '基础地址'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <BaseUrlInput
+                  provider={provider}
+                  baseUrl={address}
+                  onChange={(v) => {
+                    if (resolveEndpoint(type, v, full) !== endpoint) setSecret('')
+                    setAddress(v)
+                    clearTest()
+                  }}
+                />
+                {!full && endpoint && (
+                  <code>
+                    <ChevronRight />
+                    {endpoint}
+                  </code>
+                )}
+                {type === 'gemini' && full && <small>使用 {'{model}'} 作为模型占位符</small>}
+              </div>
+              <AuthInput
+                provider={provider}
+                apiKey={secret}
+                onChange={(v) => {
+                  setSecret(v)
                   clearTest()
                 }}
               />
-            </label>
+              <div className="setting-line key-hint">
+                <small>
+                  {keep && !secret
+                    ? '已保存，留空保留原密钥。'
+                    : '可留空。密钥明文保存在 ~/.pixopt/config.toml。'}
+                </small>
+                {same && old.hasKey && !secret && (
+                  <button
+                    className="text"
+                    onClick={() => {
+                      clear(!clearKey)
+                      dirty()
+                    }}
+                  >
+                    {clearKey ? '恢复' : '移除密钥'}
+                  </button>
+                )}
+              </div>
+            </>
           )}
-          {keyMethod === 'session' && <small>重启服务后需重新输入，命令行请选环境变量或加密保存。</small>}
           <div className="models-line">
             <ModelSelect
               provider={provider}
@@ -398,16 +505,25 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
               isOpen={showModels}
               setIsOpen={openModels}
             />
-            <button
-              className="fetch"
-              disabled={busy || !endpoint}
-              title={'GET ' + list}
-              onClick={() => act('discover')}
-            >
-              <RefreshCcw />
-              读取模型
-            </button>
+            {!local && (
+              <button
+                className="fetch"
+                disabled={busy || !endpoint}
+                title={'GET ' + list}
+                onClick={() => act('discover')}
+              >
+                <RefreshCcw />
+                读取模型
+              </button>
+            )}
           </div>
+          {local && (
+            <small>
+              {type === 'gemini-api-cli' && model === 'gemini-nano-banana-3'
+                ? '请求 1K 透明 PNG，每次只生成一张。'
+                : '模型 ID 留空时使用 CLI 默认模型。'}
+            </small>
+          )}
           {note && (
             <small className="connected">
               <Check />

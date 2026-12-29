@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "tidal-local",
+  "name": "青鳞限色",
+  "version": "1.0.0",
+  "description": "青绿皮肤、红鳍与金眼共用一张色卡",
+  "base": "pixelize",
+  "palette": "palette.hex",
+  "defaults": {
+    "grid": "size",
+    "width": 307,
+    "height": 500,
+    "refine": true,
+    "noise": "clean",
+    "outline": "parts",
+    "maxColors": 16,
+    "tones": 3
+  }
+}

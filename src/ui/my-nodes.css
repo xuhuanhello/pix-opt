@@ -1,0 +1,461 @@
+.node-library {
+  --padding: 18px;
+  color: var(--ink);
+  background: var(--panel);
+  width: min(496px, 96vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+  border: 1px solid #42434c;
+  border-radius: 15px;
+  box-shadow: 0 20px 75px #0008;
+  padding: 0;
+  overflow: hidden;
+}
+.node-library::backdrop {
+  background: #08090cc4;
+}
+.library-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(94dvh - 2px);
+  overflow: auto;
+}
+.library-shell header,
+.library-shell footer,
+.lib-search,
+.alg-source,
+.alg-footer label,
+.alg-field,
+.mask-tools {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.library-shell header {
+  padding: 10px 12px 10px var(--padding);
+  border-bottom: 1px solid var(--line);
+}
+.library-shell header > strong {
+  flex: 1;
+  font-size: 15px;
+}
+.library-shell header > svg {
+  color: var(--gold);
+  width: 18px;
+  height: 18px;
+}
+.library-shell footer {
+  justify-content: flex-end;
+}
+.library-shell small,
+.lib-path,
+.lib-type,
+.lib-results p,
+.alg-stage p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.lib-search {
+  margin: 14px 14px 5px;
+  padding: 0 11px;
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+}
+.lib-search:focus-within {
+  border-color: var(--gold);
+}
+.lib-search input {
+  background: none;
+  height: 36px;
+  flex: 1;
+  outline: none;
+  border: none;
+  padding: 0;
+  color: var(--ink);
+}
+.lib-results {
+  overflow-y: auto;
+  min-height: 80px;
+  max-height: 56vh;
+  padding: 5px 9px 10px;
+}
+.lib-results p {
+  text-align: center;
+}
+.lib-item {
+  width: 100%;
+  height: auto;
+  padding: 11px 9px;
+  gap: 12px;
+  justify-content: flex-start;
+  text-align: left;
+}
+.lib-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #2b323f;
+  color: var(--blue);
+}
+.lib-symbol.gen {
+  background: #342c42;
+  color: var(--violet);
+}
+.lib-symbol.local {
+  background: #1f3633;
+  color: var(--mint);
+}
+.lib-symbol svg {
+  width: 19px;
+  height: 19px;
+}
+.lib-item > svg {
+  color: var(--muted);
+}
+.lib-item:hover > svg {
+  color: var(--gold);
+}
+.lib-name,
+.lib-type,
+.alg-footer span {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.lib-name {
+  flex: 1;
+}
+.lib-name strong {
+  font-weight: 600;
+  color: var(--ink);
+  font-size: 14px;
+}
+.lib-name > *,
+.lib-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lib-type {
+  max-width: 124px;
+  justify-items: end;
+}
+.lib-type > span {
+  display: flex;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.lib-type i {
+  width: 5px;
+  height: 6px;
+}
+.lib-error {
+  font-size: 12px;
+  padding: 8px var(--padding);
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+.lib-path {
+  user-select: text;
+  padding: 12px var(--padding);
+  background: #191a1d;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.lib-form {
+  display: grid;
+  gap: 16px;
+  padding: var(--padding);
+}
+.lib-form label,
+.alg-selectors label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.lib-form input,
+.lib-form select,
+.alg-params select,
+.alg-field input[type='number'] {
+  padding: 7px 8px;
+  background: var(--base);
+  border: 1px solid #41434c;
+}
+.lib-form footer {
+  margin-top: 4px;
+}
+.node-library.algorithm {
+  width: min(850px, 96vw);
+}
+.algorithm-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  min-height: 0;
+  height: min(58dvh, 525px);
+}
+.alg-stage {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  grid-template: 100% / 100%;
+  background: var(--base);
+  overflow: hidden;
+}
+.alg-stage > img,
+.alg-grid img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  image-rendering: pixelated;
+}
+.alg-grid {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+}
+.alg-grid img {
+  max-height: min(58dvh, 525px);
+}
+.alg-grid i {
+  position: absolute;
+  outline: 2px solid var(--gold);
+  box-shadow: 0 0 0 3px #18191c;
+  pointer-events: none;
+}
+.alg-params {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-left: 1px solid var(--line);
+  padding: var(--padding);
+  margin: 0;
+  overflow: auto;
+}
+.alg-selectors {
+  display: grid;
+  gap: 16px;
+  position: relative;
+}
+.alg-selectors button {
+  position: absolute;
+  right: 0;
+  top: calc(50% - 7px);
+  width: 26px;
+  height: 26px;
+  background: var(--face);
+  transform: rotate(90deg);
+}
+.alg-source img,
+.alg-source select {
+  height: 36px;
+}
+.alg-source img {
+  width: 36px;
+  background: #151619;
+  border-radius: 4px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.alg-source select {
+  flex: 1;
+  width: 0;
+  text-overflow: ellipsis;
+}
+.alg-field {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.alg-field input[type='number'] {
+  max-width: 84px;
+}
+.alg-footer input,
+.alg-field input {
+  accent-color: var(--gold);
+}
+.alg-issues {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.alg-issues strong {
+  margin: 7px;
+  display: block;
+}
+.issue-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.issue-count button.text {
+  width: auto;
+}
+.alg-issues button {
+  width: 100%;
+  justify-content: start;
+  font-variant-numeric: tabular-nums;
+}
+.alg-issues i {
+  width: 12px;
+  height: 12px;
+  border: 1px solid #ffffff30;
+  border-radius: 3px;
+}
+.alg-issues small {
+  margin-left: auto;
+}
+.alg-footer {
+  border-top: 1px solid var(--line);
+  padding: 12px var(--padding);
+  flex-wrap: wrap;
+}
+.alg-footer label {
+  margin-right: auto;
+  cursor: pointer;
+}
+.alg-footer small {
+  overflow-wrap: anywhere;
+}
+.mask-editor {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  width: 100%;
+  height: 100%;
+}
+.mask-view {
+  display: flex;
+  overflow: auto;
+  min-height: 0;
+  min-width: 0;
+}
+.mask-view > div {
+  margin: auto;
+  position: relative;
+  flex: none;
+}
+.mask-view img,
+.mask-view canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  image-rendering: pixelated;
+}
+.mask-view img:nth-of-type(2) {
+  background: var(--base);
+}
+.mask-view canvas {
+  touch-action: none;
+  opacity: 0.65;
+}
+.mask-tools {
+  padding: 6px;
+  gap: 3px;
+  justify-content: center;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+.mask-tools button {
+  padding: 0 7px;
+}
+.mask-tools input {
+  width: 65px;
+  accent-color: var(--gold);
+}
+.mask-tools small {
+  width: 34px;
+}
+.menu {
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+}
+@media (max-width: 1050px) {
+  .dock button[aria-label='我的节点'] span {
+    display: none;
+  }
+}
+@media (max-width: 700px) {
+  .node-library {
+    --padding: 12px;
+  }
+  .algorithm-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 58%) minmax(0, 42%);
+    height: 68dvh;
+  }
+  .alg-params {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    gap: 10px;
+  }
+  .alg-grid img {
+    max-height: 39dvh;
+  }
+  .alg-params:has(.alg-issues) .alg-selectors,
+  .alg-params:has(.alg-issues) .alg-field {
+    display: none;
+  }
+  .alg-selectors {
+    grid-template-columns: repeat(auto-fit, minmax(min(38%, 180px), 1fr));
+    gap: 10px;
+  }
+  .alg-selectors button {
+    display: none;
+  }
+  .alg-source img {
+    display: none;
+  }
+  .alg-footer {
+    gap: 4px;
+  }
+  .alg-footer label {
+    font-size: 12px;
+  }
+  .lib-item {
+    gap: 8px;
+    padding: 9px 5px;
+  }
+  .lib-type {
+    max-width: 100px;
+    font-size: 11px;
+  }
+  .lib-symbol {
+    width: 30px;
+    height: 30px;
+  }
+  .alg-footer small {
+    font-size: 10px;
+  }
+}
+@media (max-width: 480px) {
+  .dock button[aria-label='我的节点'] span {
+    display: inline;
+  }
+  .dock button {
+    padding-inline: 3px;
+  }
+}
+@media (max-width: 420px) {
+  .dock button[aria-label='我的节点'] span {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  .dock button {
+    padding-inline: 1px;
+    font-size: 10px;
+  }
+  .view-tools button.icon {
+    width: 20px;
+    min-width: 20px;
+  }
+  .view-tools {
+    padding-inline: 3px;
+  }
+}

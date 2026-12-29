@@ -1,21 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import {
-  ArrowUpRight,
   Check,
   ChevronDown,
+  Columns2,
   Import,
-  LoaderCircle,
   LockKeyhole,
   LockKeyholeOpen,
   Minus,
   Plus,
   RotateCcw,
   Save,
-  Settings2,
 } from 'lucide-react'
-import { defaults, parseStyle, type Preset } from '../style'
-import { MAX_DRAWN, retune, type Of, type View } from '../graph'
-import type { Profile } from './bridge'
+import { Picture } from './pictures'
+import { defaults, refined, parseStyle, type Preset } from '../style'
+import { retune, type Of, type View } from '../graph'
 import { ColorInput, Group, Modes, NumberField, Row } from './controls'
 
 const cool: Preset = {
@@ -40,8 +38,12 @@ const cool: Preset = {
     '#FFF4B6',
   ],
 }
-const builtin: Preset[] = [defaults, cool, { ...defaults, name: '从图片提色', palette: [] }]
-const spotNames = { outlier: '异色', diagonal: '斜接', protected: '已保护', detail: '小色块' }
+const builtin: { preset: Preset; purpose: string }[] = [
+  { preset: { ...defaults, name: '从图片提色', palette: [] }, purpose: '保留角色主色，合并相近颜色' },
+  { preset: defaults, purpose: '统一黄黑装甲，强化明暗对比' },
+  { preset: refined, purpose: '收细粗接缝，保留大块暗面和眼灯' },
+  { preset: cool, purpose: '用深灰区分接缝，保留金属层次' },
+]
 
 export function Panel({
   title,
@@ -72,12 +74,24 @@ type TidyProps = {
   node: Of<'tidy'>
   view?: View
   presets: Preset[]
+  source?: View
+  compare: () => void
   change: (edit: (node: Of<'tidy'>) => Of<'tidy'>, label?: string) => void
   saveStyle: (name: string) => void
   edit: (spot?: number) => void
   notify: (s: string) => void
 }
-export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify }: TidyProps) {
+export function TidyPanel({
+  node,
+  view,
+  source,
+  compare,
+  presets,
+  change,
+  saveStyle,
+  edit,
+  notify,
+}: TidyProps) {
   const p = node.settings,
     report = view?.report
   // The rule wins over the last result, so a change shows before the picture catches up.
@@ -92,8 +106,8 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
     if (lost) notify('网格或颜色变了，' + lost + ' 格手工修改已清掉，可以撤销')
     change((n) => retune(n, patch), label)
   }
-  const styles = [...builtin, ...presets.filter((s) => !builtin.some((b) => b.name === s.name))]
-  const known = styles.some((s) => s.name === p.name)
+  const styles = presets.filter((s) => !builtin.some((b) => b.preset.name === s.name))
+  const custom = !builtin.some((b) => b.preset.name === p.name)
   function recolor(to: string) {
     if (to === color || colors.includes(to)) return
     const swap = (c: string) => (c === color ? to : c)
@@ -106,45 +120,92 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
   }
   return (
     <>
-      <Group title="预设">
-        <div className="line">
+      <Group
+        title={
+          <span className="style-tools">
+            整理风格
+            <span className="spacer" />
+            <button title="导入 JSON、HEX 或 GPL" aria-label="导入预设" onClick={() => file.current?.click()}>
+              <Import />
+            </button>
+            <button
+              title="把当前设置存成预设"
+              aria-label="保存预设"
+              aria-expanded={naming !== undefined}
+              onClick={() => name(naming === undefined ? p.name : undefined)}
+            >
+              <Save />
+            </button>
+            <button title="恢复默认设置" aria-label="恢复默认设置" onClick={() => set(defaults)}>
+              <RotateCcw />
+            </button>
+          </span>
+        }
+      >
+        <div className="style-list" role="group" aria-label="风格预设">
+          {builtin.map(({ preset, purpose }) => (
+            <button
+              key={preset.name}
+              aria-pressed={p.name === preset.name}
+              onClick={() =>
+                set({
+                  ...preset,
+                  grid: p.grid,
+                  width: p.width,
+                  height: p.height,
+                  background: p.background,
+                  alpha: p.alpha,
+                })
+              }
+            >
+              <span className="style-sample" aria-hidden="true">
+                {preset.palette.length ? (
+                  preset.palette.map((c) => <i key={c} style={{ background: c }} />)
+                ) : (
+                  <Picture of={source?.image} />
+                )}
+              </span>
+              <span>
+                <b>{preset.name}</b>
+                {preset.palette.length > 0 && <em>{preset.palette.length} 色</em>}
+                <small>{purpose}</small>
+              </span>
+              {p.name === preset.name && <Check />}
+            </button>
+          ))}
+        </div>
+        {(custom || styles.length > 0) && (
           <select
-            aria-label="风格预设"
-            value={p.name}
+            className="saved-style"
+            aria-label="已保存的预设"
+            value={custom ? p.name : ''}
             onChange={(e) => {
               const next = styles.find((s) => s.name === e.target.value)
               if (next) set(next)
             }}
           >
-            {!known && <option>{p.name}</option>}
-            <optgroup label="内置">
-              {builtin.map((s) => (
-                <option key={s.name}>{s.name}</option>
-              ))}
-            </optgroup>
-            {styles.length > builtin.length && (
-              <optgroup label="已保存">
-                {styles.slice(builtin.length).map((s) => (
-                  <option key={s.name}>{s.name}</option>
-                ))}
-              </optgroup>
-            )}
+            <option value="" disabled>
+              使用已保存的预设
+            </option>
+            {custom && !styles.some((s) => s.name === p.name) && <option>{p.name}</option>}
+            {styles.map((s) => (
+              <option key={s.name}>{s.name}</option>
+            ))}
           </select>
-          <button title="导入 JSON、HEX 或 GPL" aria-label="导入预设" onClick={() => file.current?.click()}>
-            <Import />
-          </button>
-          <button
-            title="把当前设置存成预设"
-            aria-label="保存预设"
-            aria-expanded={naming !== undefined}
-            onClick={() => name(naming === undefined ? p.name : undefined)}
-          >
-            <Save />
-          </button>
-          <button title="恢复默认设置" aria-label="恢复默认设置" onClick={() => set(defaults)}>
-            <RotateCcw />
-          </button>
-        </div>
+        )}
+        <button
+          className="style-preview"
+          disabled={!source?.image || view?.state !== 'ready'}
+          onClick={compare}
+        >
+          <Columns2 />
+          预览整理前后
+          {report && (
+            <span>
+              {report.input.colors.toLocaleString()} → {report.output.colors} 色
+            </span>
+          )}
+        </button>
         <input
           ref={file}
           hidden
@@ -305,7 +366,7 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
         </Row>
       </Group>
       <Group title="描边与杂点">
-        <Row title="黑色描边">
+        <Row title="描边范围">
           <select
             aria-label="黑色描边"
             value={p.outline}
@@ -316,6 +377,30 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
             <option value="keep">不改原线</option>
           </select>
         </Row>
+        {p.outline === 'parts' && (
+          <>
+            <Row title="接缝颜色">
+              <Modes
+                label="接缝颜色"
+                value={p.blackSeams ? 'black' : 'auto'}
+                items={[
+                  ['auto', '随材质'],
+                  ['black', '纯黑'],
+                ]}
+                change={(v) => set({ blackSeams: v === 'black' })}
+              />
+            </Row>
+            <Row title="收细接缝">
+              <input
+                type="checkbox"
+                aria-label="收细接缝"
+                checked={p.refine || p.blackSeams}
+                disabled={p.blackSeams}
+                onChange={(e) => set({ refine: e.target.checked })}
+              />
+            </Row>
+          </>
+        )}
         <Row title="合并双层描边" hint="外圈有两层深色线时只留一层">
           <input
             aria-label="合并双层描边"
@@ -339,9 +424,9 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
         </Row>
         <details>
           <summary>高级</summary>
-          <Row title="疑点最大面积" hint="不超过这么多格的色块才会列为疑点">
+          <Row title="色块面积上限" hint="只检查不超过这么多格的小色块">
             <NumberField
-              title="疑点最大面积"
+              title="色块面积上限"
               value={p.island}
               min={1}
               max={48}
@@ -375,6 +460,11 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
                   {report.input.colors.toLocaleString()} → {report.output.colors}
                 </b>
               </Row>
+              <Row title="孤立色点" hint="相邻八格内没有同色的像素，也可能是刻意保留的高光">
+                <b>
+                  {report.input.isolated.toLocaleString()} → {report.output.isolated.toLocaleString()}
+                </b>
+              </Row>
               {report.output.missed > 0 && (
                 <Row title="外缘缺黑边">
                   <b>
@@ -388,123 +478,27 @@ export function TidyPanel({ node, view, presets, change, saveStyle, edit, notify
                 </Row>
               )}
               <p>{[report.grid, ...report.steps].join('。')}</p>
+              {report.replaced > 0 && (
+                <Row title="已清理异色">
+                  <b>{report.replaced} 处</b>
+                </Row>
+              )}
               {report.spots.slice(0, 5).map((s, i) => (
-                <button className="spot" key={i} onClick={() => edit(i)}>
-                  <i style={{ background: s.color }} />
+                <button className="spot" key={i} onClick={() => edit(i)} title={s.color + ' → ' + s.change}>
+                  <i style={{ background: s.color }} />→ <i style={{ background: s.change }} />
                   {s.x}, {s.y}
-                  <span>
-                    {s.change ? '已清理' : spotNames[s.kind]} · {s.area} 格
-                  </span>
+                  <span>{s.area} 格</span>
                 </button>
               ))}
               {report.spots.length > 5 && (
                 <button className="outline" onClick={() => edit(0)}>
-                  逐个查看 {report.spots.length} 处疑点
+                  逐个查看 {report.spots.length} 处建议
                 </button>
               )}
             </>
           )}
         </Group>
       )}
-    </>
-  )
-}
-
-type ModelProps = {
-  node: Of<'model'>
-  view?: View
-  source?: View
-  profiles: Profile[]
-  warning?: string
-  change: (patch: Partial<Pick<Of<'model'>, 'provider' | 'prompt'>>, label?: string) => void
-  settings: () => void
-  draw: (profile: Profile, prompt: string) => void
-}
-export function ModelPanel({ node, view, source, profiles, warning, change, settings, draw }: ModelProps) {
-  const profile = profiles.find((p) => p.name === node.provider) ?? profiles[0]
-  const [confirm, ask] = useState(false)
-  const full = (view?.drawn?.length ?? 0) >= MAX_DRAWN
-  useEffect(() => ask(false), [node.id, node.prompt, node.input, profile?.version])
-  if (!profile)
-    return (
-      <Group title="模型服务">
-        {warning && <p>{warning}</p>}
-        <p>还没有配置图像模型。加一个服务就能重画，不加也能用像素整理。</p>
-        <button className="primary wide" onClick={settings}>
-          <Plus />
-          添加模型服务
-        </button>
-      </Group>
-    )
-  const blocked = view?.working
-    ? '正在等待模型返回'
-    : source?.state !== 'ready'
-      ? '先接入一张图片'
-      : !profile.ready
-        ? '这个服务缺少密钥，请点“管理”补上'
-        : full
-          ? '已有 ' + MAX_DRAWN + ' 张结果，删掉一张或新建模型节点再生成'
-          : !node.prompt.trim()
-            ? '写一句提示词'
-            : ''
-  return (
-    <>
-      <Group title="模型服务">
-        {warning && <p>{warning}</p>}
-        <div className="line">
-          <select
-            aria-label="模型服务"
-            value={profile.name}
-            onChange={(e) => change({ provider: e.target.value })}
-          >
-            {profiles.map((p) => (
-              <option key={p.name}>{p.name}</option>
-            ))}
-          </select>
-          <button className="text" onClick={settings}>
-            <Settings2 />
-            管理
-          </button>
-        </div>
-        <p title={profile.endpoint}>
-          {profile.model || profile.type} · {new URL(profile.endpoint).host}
-        </p>
-      </Group>
-      <Group title="提示词">
-        <textarea
-          aria-label="提示词"
-          value={node.prompt}
-          maxLength={4000}
-          onChange={(e) => change({ prompt: e.target.value }, 'prompt' + node.id)}
-        />
-        {confirm && !blocked ? (
-          <div className="confirm">
-            <p>
-              会把 {source?.name} 和提示词发送到 {profile.endpoint}。服务商可能收费。
-            </p>
-            <div className="pair">
-              <button onClick={() => ask(false)}>取消</button>
-              <button
-                className="primary"
-                onClick={() => {
-                  ask(false)
-                  draw(profile, node.prompt)
-                }}
-              >
-                确认发送
-              </button>
-            </div>
-          </div>
-        ) : (
-          <>
-            <button className="primary wide" disabled={!!blocked} onClick={() => ask(true)}>
-              {view?.working ? <LoaderCircle className="spin" /> : <ArrowUpRight />}
-              {view?.working ? '生成中' : view?.drawn?.length ? '再生成一张' : '生成'}
-            </button>
-            {blocked && <p>{blocked}</p>}
-          </>
-        )}
-      </Group>
     </>
   )
 }

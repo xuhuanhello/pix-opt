@@ -3,10 +3,34 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
-import { checkImage, exportDir, fingerprint, input, run, save, savePreset, workdir } from './jobs'
-import { compare, configPath, publicProviders, preferences, writeProvider, discover } from './providers'
+import {
+  checkImage,
+  exportDir,
+  fingerprint,
+  input,
+  run,
+  save,
+  savePreset,
+  safeStem,
+  unique,
+  workdir,
+} from './jobs'
+import {
+  compare,
+  configPath,
+  publicProviders,
+  preferences,
+  writeProvider,
+  discover,
+  saveInterval,
+} from './providers'
 import { defaults, presetSchema, editSchema, type Preset, type Result } from './style'
-import { decode, packed } from './pixels'
+import { decode, encode, packed } from './pixels'
+import { flowRequest, listFlows, readFlow, readAsset, newFlow, saveFlow, thumbnail, type Flow } from './flows'
+import { editGraph, expandTemplates } from './commands'
+import { library, lookup, saveTemplate, type Library } from './library'
+import { runAlgorithm } from './algorithm'
+import { inspect } from './inspect'
 import {
   MAX_DRAWN,
   MAX_NODES,
@@ -16,6 +40,8 @@ import {
   chain,
   find,
   hasOutput,
+  isGenerator,
+  isResult,
   linkOf,
   nodeSchema,
   ordered,
@@ -82,6 +108,7 @@ const essence = (nodes: Node[], active: string) =>
   JSON.stringify([active, nodes.map(({ x, y, w, ...rest }) => rest)])
 
 export class Session {
+  private catalog?: Library
   readonly id = randomUUID()
   revision = 0
   nodes: Node[] = []
@@ -94,12 +121,18 @@ export class Session {
   private assets = new Map<string, Asset>()
   private drawn = new Map<string, { asset: string; provider: string }[]>()
   private working = new Set<string>()
+  private drawErrors = new Map<string, string>()
   private results = new Map<string, Result | Error>()
   private measured = new Map<string, Comparison>()
   private draining = false
   private waiting: (() => void)[] = []
   private server?: Server
   private url?: string
+  private flow: Flow['info'] | null = null
+  private home = true
+  private dirty = false
+  private switching = false
+  private epoch = 0
 
   check(revision: number) {
     if (revision !== this.revision) throw Error('预览已变化，请同步后再操作')
@@ -125,10 +158,12 @@ export class Session {
   private origin(id: string) {
     const root = rootOf(this.nodes, id),
       asset = root && this.assets.get(root.asset)
-    const model = chain(this.nodes, id).find((n) => n.kind === 'model')
-    return asset && { asset, provider: model && this.drawingOf(model)?.provider }
+    const model = chain(this.nodes, id).findLast((n) => isGenerator(n) && (n.kind === 'model' || n.provider))
+    return (
+      asset && { asset, provider: model && isGenerator(model) ? this.drawingOf(model)?.provider : undefined }
+    )
   }
-  private drawingOf(node: Of<'model'>) {
+  private drawingOf(node: Of<'model' | 'pixelize'>) {
     const all = this.drawn.get(node.id) ?? []
     return all.find((d) => d.asset === node.pick) ?? all.at(-1)
   }
@@ -186,25 +221,43 @@ export class Session {
       return { state: 'ready', comparison: this.measured.get(key), ...shape }
     }
     const up = this.views.get(node.input)
-    if (node.kind === 'model') {
+    if (node.kind === 'model' || (node.kind === 'pixelize' && node.provider)) {
       const drawing = this.drawingOf(node),
-        asset = drawing && this.assets.get(drawing.asset)
+        asset = drawing && this.assets.get(drawing.asset),
+        error = this.drawErrors.get(node.id)
       const extra = {
         drawn: (this.drawn.get(node.id) ?? []).map((d) => d.asset),
+        current: drawing?.asset,
         working: this.working.has(node.id),
       }
       if (!asset)
         return {
-          state: 'idle',
-          message: up ? '还没有生成' : '接入一张图片',
+          state: error ? 'error' : 'idle',
+          message: error ?? (up ? '还没有生成' : '接入一张图片'),
           name: up?.name,
           width: up?.width,
           height: up?.height,
           ...extra,
         }
       const { width, height } = asset
-      return { state: 'ready', image: drawing.asset, name: drawing.provider, width, height, ...extra }
+      if (node.kind === 'pixelize') {
+        const result = this.rendered(node, { state: 'ready', image: drawing.asset, name: drawing.provider })
+        return { ...result, ...extra, message: result.message || error }
+      }
+      // A failed retry must not invalidate the previously selected image or its downstream nodes.
+      return {
+        state: 'ready',
+        image: drawing.asset,
+        name: drawing.provider,
+        width,
+        height,
+        message: error,
+        ...extra,
+      }
     }
+    return this.rendered(node, up)
+  }
+  private rendered(node: Of<'tidy' | 'pixelize'>, up?: Look): Look {
     if (!up) return { state: 'idle', message: '接入一张图片' }
     if (up.state === 'error' || up.state === 'idle')
       return { state: 'idle', message: '等待上一步', name: up.name, width: up.width, height: up.height }
@@ -225,13 +278,18 @@ export class Session {
       report: last?.report,
     }
   }
-  private keyOf(node: Of<'tidy'>, image: string) {
-    const rules = JSON.stringify([image, { ...node.settings, name: '' }, node.edits])
+  private keyOf(node: Of<'tidy' | 'pixelize'>, image: string) {
+    const rules = JSON.stringify([
+      image,
+      { ...node.settings, name: '' },
+      node.kind === 'tidy' ? node.edits : [],
+    ])
     return fingerprint(Buffer.from(rules))
   }
   private derive() {
     const live = new Set(this.nodes.map((n) => n.id))
     for (const id of this.views.keys()) if (!live.has(id)) this.views.delete(id)
+    for (const id of this.drawErrors.keys()) if (!live.has(id)) this.drawErrors.delete(id)
     const plain = ({ report, tick, ...view }: Look & { tick?: number }) => JSON.stringify(view)
     for (const node of ordered(this.nodes)) {
       const next = this.look(node),
@@ -243,11 +301,17 @@ export class Session {
   private nextJob() {
     // The node being worked on goes first, so a large batch never holds up a slider.
     for (const node of [...chain(this.nodes, this.active), ...this.nodes]) {
-      if (node.kind !== 'tidy') continue
+      if (!isResult(node)) continue
       const up = this.views.get(node.input)
-      if (up?.state !== 'ready' || !up.image) continue
-      const key = this.keyOf(node, up.image)
-      if (!this.results.has(key)) return { node, key, bytes: this.bytesOf(up.image) }
+      const image =
+        node.kind === 'pixelize' && node.provider
+          ? this.drawingOf(node)?.asset
+          : up?.state === 'ready'
+            ? up.image
+            : undefined
+      if (!image) continue
+      const key = this.keyOf(node, image)
+      if (!this.results.has(key)) return { node, key, bytes: this.bytesOf(image) }
     }
   }
   private async work() {
@@ -256,7 +320,11 @@ export class Session {
     this.draining = true
     try {
       for (let job = this.nextJob(); job; job = this.nextJob()) {
-        const made = await run(job.bytes, job.node.settings, job.node.edits).catch((err: Error) => err)
+        const made = await run(
+          job.bytes,
+          job.node.settings,
+          job.node.kind === 'tidy' ? job.node.edits : [],
+        ).catch((err: Error) => err)
         this.results.set(job.key, made)
         this.trim()
         this.derive()
@@ -298,6 +366,8 @@ export class Session {
       find(nodes, this.active, 'tidy') ??
       nodes.findLast((n) => n.kind === 'tidy')
     const before = essence(this.nodes, this.active)
+    if (JSON.stringify(this.nodes) !== JSON.stringify(nodes)) this.dirty = true
+    if (nodes.length) this.home = false
     this.nodes = nodes
     this.active = target?.id ?? ''
     this.listed = ++this.tick
@@ -353,6 +423,7 @@ export class Session {
       against = this.comparedWith(this.active)
     return {
       session: this.id,
+      flow: this.flow,
       revision: this.revision,
       name: this.source?.name,
       reference: against && this.views.get(against.a)?.name,
@@ -373,6 +444,10 @@ export class Session {
   private snapshot(since = -1) {
     return {
       session: this.id,
+      home: this.home,
+      flow: this.flow,
+      dirty: this.dirty,
+      epoch: this.epoch,
       revision: this.revision,
       tick: this.tick,
       active: this.active,
@@ -382,14 +457,29 @@ export class Session {
   }
   async export(revision: number, dir: string, id = this.active) {
     this.check(revision)
-    const node = find(this.nodes, id, 'tidy')
-    if (!node) throw Error('请先选择图片')
+    const node = this.nodes.find((n) => n.id === id)
+    if (node?.kind === 'image') {
+      const asset = this.assets.get(node.asset)!
+      return {
+        path: await unique(dir, safeStem(asset.name), '.png', encode(decode(asset.bytes))),
+        report: undefined,
+      }
+    }
+    if (!node || !isResult(node)) throw Error('请先选择图片')
     const view = await this.ready(id)
     this.check(revision)
     const result = this.resultOf(id),
       from = this.origin(id)
     if (!result || !from) throw Error(view?.message || '请先选择图片')
-    return save(result, from.asset.bytes, from.asset.name, dir, node.settings, node.edits, from.provider)
+    return save(
+      result,
+      from.asset.bytes,
+      from.asset.name,
+      dir,
+      node.settings,
+      node.kind === 'tidy' ? node.edits : [],
+      from.provider,
+    )
   }
   async saveStyle(revision: number, dir: string, name?: string, id = this.active) {
     this.check(revision)
@@ -400,22 +490,29 @@ export class Session {
   }
   /** Sends one picture to a model service. Callers must hold the user's consent. */
   async draw(id: string, request: Drawing) {
-    const node = find(this.nodes, id, 'model'),
-      up = node && this.views.get(node.input)
+    const node = this.nodes.find((n) => n.id === id)
+    if (!node || !isGenerator(node)) throw Error('请选择模型节点')
+    if (node.kind === 'pixelize' && node.provider !== request.provider) throw Error('请先选择像素化模型')
+    const up = this.views.get(node.input)
     if (up?.state !== 'ready' || !up.image) throw Error('请先给模型节点接入一张图片')
     if (this.working.has(id) || this.working.size >= 2) throw Error('请等待当前请求完成')
     if ((this.drawn.get(id)?.length ?? 0) >= MAX_DRAWN)
       throw Error('这个节点已有 ' + MAX_DRAWN + ' 张结果，请删掉一张或新建模型节点')
     const bytes = this.bytesOf(up.image)
+    this.drawErrors.delete(id)
     this.working.add(id)
     this.derive()
     try {
       const { provider, endpoint, prompt, profileVersion } = request
-      const drawing = await compare(provider, endpoint, bytes, prompt, profileVersion)
+      const drawing = await compare(provider, endpoint, bytes, prompt, profileVersion, node.params)
       const asset = this.keep({ bytes: drawing, name: provider })
       const others = (this.drawn.get(id) ?? []).filter((d) => d.asset !== asset)
       this.drawn.set(id, [...others, { asset, provider }])
+      this.dirty = true
       this.revision++
+    } catch (err) {
+      this.drawErrors.set(id, (err as Error).message)
+      throw err
     } finally {
       this.working.delete(id)
       void this.work()
@@ -434,13 +531,179 @@ export class Session {
     if (!result) throw Error(view?.message || '模型结果无法整理')
     return { id: made.tidy, report: result.report }
   }
+  private async persist(title?: string) {
+    const src = this.nodes.find((n) => n.kind === 'image')
+    const name = src && this.assets.get(src.asset)?.name.replace(/\.[^.]+$/, '')
+    const info = this.flow ?? newFlow(title || name?.slice(0, 64) || '未命名流程')
+    const drawn = Object.fromEntries(
+      [...this.drawn].filter(([id]) => this.nodes.some((n) => n.id === id && isGenerator(n))),
+    )
+    const keys = new Set([
+      ...this.nodes.flatMap((n) => (n.kind === 'image' ? [n.asset] : [])),
+      ...Object.values(drawn)
+        .flat()
+        .map((d) => d.asset),
+    ])
+    const names = Object.fromEntries([...keys].map((k) => [k, this.assets.get(k)!.name]))
+    const image = this.views.get(this.active)?.image ?? src?.asset
+    const cover = image ? thumbnail(this.bytesOf(image)) : ''
+    const version = this.listed,
+      rev = this.revision
+    this.flow = await saveFlow(
+      {
+        info: { ...info, title: title || info.title },
+        active: this.active,
+        nodes: this.nodes,
+        drawn,
+        names,
+        cover,
+      },
+      this.assets,
+    )
+    this.dirty = version !== this.listed || rev !== this.revision
+    this.tick++
+  }
+  async flows(request: unknown, revision?: number) {
+    const { action, id, title, covers } = flowRequest.parse(request)
+    if (action === 'list') {
+      const items = await listFlows()
+      return {
+        revision: this.revision,
+        flows: covers ? items : items.map(({ cover, layout, ...info }) => info),
+      }
+    }
+    this.check(z.number().int().parse(revision))
+    if (this.switching) throw Error('正在保存流程')
+    this.switching = true
+    try {
+      if (action === 'copy' || action === 'rename' || action === 'archive' || action === 'restore') {
+        const f = await readFlow(z.uuid().parse(id))
+        if (action === 'copy') f.info = newFlow(title || f.info.title.slice(0, 59) + ' 的副本')
+        else if (action === 'rename') f.info.title = title || f.info.title
+        else f.info.archived = action === 'archive'
+        const info = await saveFlow(f)
+        if (this.flow?.id === info.id) this.flow = info
+        return { flow: info, revision: this.revision }
+      }
+      if (action === 'save') {
+        if (this.home) throw Error('请先打开流程')
+        await this.persist(title)
+        return { flow: this.flow, revision: this.revision, dirty: this.dirty, tick: this.tick }
+      }
+      if (this.working.size) throw Error('请等模型生成结束再切换流程')
+      if (this.dirty) await this.persist()
+      const f = action === 'open' ? await readFlow(z.uuid().parse(id)) : undefined
+      const assets = new Map<string, Asset>()
+      if (f)
+        for (const [key, name] of Object.entries(f.names)) {
+          const bytes = await readAsset(key)
+          const { width, height } = decode(bytes)
+          assets.set(key, { bytes, name, width, height })
+        }
+      this.check(revision!)
+      if (this.dirty || this.working.size) throw Error('画布已变化，请再试一次')
+      this.flow = f?.info ?? (action === 'new' ? newFlow(title || '未命名流程') : null)
+      this.home = action === 'home'
+      this.epoch++
+      this.assets = assets
+      this.views.clear()
+      this.drawn = new Map(Object.entries(f?.drawn ?? {}))
+      this.drawErrors.clear()
+      this.results.clear()
+      this.measured.clear()
+      if (action !== 'new') this.base = defaults
+      this.commit(f?.nodes ?? [], f?.active ?? '')
+      this.dirty = action === 'new'
+      if (this.revision === revision) this.revision++
+      return { flow: this.flow, revision: this.revision, active: this.active }
+    } finally {
+      this.switching = false
+    }
+  }
+  async inspectNode(node: string, options: unknown) {
+    const v = await this.ready(node)
+    if (!v?.image || v.state !== 'ready') throw Error('请选择有结果的图片、整理或模型节点')
+    return inspect(this.bytesOf(v.image), options)
+  }
+  async canvas(ops?: unknown, revision?: number) {
+    let templates
+    if (ops !== undefined) {
+      this.check(z.number().int().parse(revision))
+      const resolved = await expandTemplates(ops)
+      this.check(revision!)
+      templates = resolved.templates
+      const next = editGraph(this.nodes, this.active, this.base, resolved.list)
+      this.commit(next.nodes, next.active)
+    }
+    await Promise.all(this.nodes.map((n) => this.ready(n.id)))
+    return {
+      templates,
+      session: this.id,
+      revision: this.revision,
+      flow: this.flow,
+      active: this.active,
+      dirty: this.dirty,
+      nodes: this.nodes.map((n) => {
+        const view = this.views.get(n.id)!
+        const item = n.kind === 'tidy' ? { ...n, edits: n.edits.length } : n
+        return {
+          ...item,
+          name: view.name,
+          state: view.state,
+          message: view.message,
+          width: view.width,
+          height: view.height,
+          comparison: view.comparison,
+          output: view.report?.output,
+        }
+      }),
+    }
+  }
   async rpc(data: any) {
     const d = z.object({ op: z.string(), revision: z.number().int().optional() }).passthrough().parse(data)
     const since = z.number().int().default(-1)
     if (d.op === 'poll') return this.snapshot(since.parse(d.since))
-    if (['preferences', 'saveProvider', 'removeProvider', 'discover'].includes(d.op)) {
+    if (d.op === 'flows') return this.flows(d, d.revision)
+    if (d.op === 'canvas') return this.canvas(d.ops, d.revision)
+    if (d.op === 'library') return (this.catalog = await library())
+    if (d.op === 'saveTemplate') {
+      const profiles = await publicProviders()
+      this.check(z.number().int().parse(d.revision))
+      let source = this.nodes.find((n) => n.id === d.node)
+      if (source?.kind === 'model' && !source.provider)
+        source = { ...source, provider: this.drawingOf(source)?.provider || profiles[0]?.name || '' }
+      const saved = await saveTemplate(source, d.id, d.name, profiles)
+      this.catalog = await library()
+      return { ...saved, library: this.catalog }
+    }
+    if (d.op === 'runAlgorithm') {
+      const revision = z.number().int().parse(d.revision)
+      this.check(revision)
+      const entry = lookup((this.catalog ??= await library()), d.id)
+      if ('node' in entry || entry.digest !== d.digest) throw Error('节点已更改，请刷新')
+      const files = z
+        .array(z.string())
+        .max(2)
+        .parse(d.inputs)
+        .map((id) => {
+          const view = this.views.get(id)
+          if (view?.state !== 'ready' || !view.image) throw Error('请先选择已完成的图片')
+          return this.bytesOf(view.image)
+        })
+      const mask = d.mask ? Buffer.from(z.string().parse(d.mask), 'base64') : undefined
+      const result = await runAlgorithm(entry, files, mask, d.params, d.consent === true)
+      this.check(revision)
+      if (result.image) return { asset: this.keep({ name: entry.name + '.png', bytes: result.image }) }
+      return result
+    }
+    if (d.op === 'inspect') {
+      const { area, png } = await this.inspectNode(z.string().parse(d.node), d)
+      return { area, data: png.toString('base64') }
+    }
+    if (['preferences', 'saveInterval', 'saveProvider', 'removeProvider', 'discover'].includes(d.op)) {
       try {
-        if (d.op === 'preferences') return await preferences()
+        if (d.op === 'preferences') return await preferences(true)
+        if (d.op === 'saveInterval') return await saveInterval(d.input)
         if (d.op === 'discover') return await discover(d.input)
         return await writeProvider(d.input, d.op === 'removeProvider')
       } catch (err) {
@@ -451,17 +714,22 @@ export class Session {
     }
     if (d.op === 'init') {
       let profiles: Awaited<ReturnType<typeof publicProviders>> = [],
+        autosaveSeconds = 60,
         warning = ''
       try {
-        profiles = await publicProviders()
+        const prefs = await preferences()
+        profiles = prefs.profiles
+        autosaveSeconds = prefs.autosaveSeconds
       } catch {
         warning = '请检查模型配置文件格式'
       }
       return {
         ...this.snapshot(),
+        library: (this.catalog ??= await library()),
         base: this.base,
         presets: await savedPresets(),
         profiles,
+        autosaveSeconds,
         config: configPath(),
         warning,
         output: exportDir(),
@@ -475,6 +743,25 @@ export class Session {
     }
     if (d.op === 'image') return { data: this.bytesOf(z.string().parse(d.key)).toString('base64') }
     const v = z.number().int().parse(d.revision)
+    if (d.op === 'savePixels') {
+      this.check(v)
+      const node = find(this.nodes, z.string().parse(d.node), 'tidy')
+      const view = node && this.views.get(node.id)
+      if (!node || view?.state !== 'ready' || view.image !== d.image)
+        throw Error('当前图片已变化，笔触还留在编辑器里')
+      const next = { ...node, edits: editSchema.array().max(20000, '笔触已超出 20000 格').parse(d.edits) }
+      const source = this.views.get(node.input)!.image!
+      const key = this.keyOf(next, source)
+      const result = await run(this.bytesOf(source), node.settings, next.edits)
+      this.check(v)
+      this.results.set(key, result)
+      this.commit(
+        this.nodes.map((n) => (n.id === node.id ? next : n)),
+        node.id,
+      )
+      this.trim()
+      return this.snapshot()
+    }
     if (d.op === 'graph') {
       // A stale list is not an error here. The caller replays its change on top of the current one.
       if (v !== this.revision) return { ...this.snapshot(), conflict: true }
@@ -520,6 +807,7 @@ export class Session {
         id,
         (this.drawn.get(id) ?? []).filter((x) => x.asset !== d.asset),
       )
+      this.dirty = true
       this.revision++
       void this.work()
       return this.snapshot(since.parse(d.since))

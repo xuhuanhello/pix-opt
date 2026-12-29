@@ -40,7 +40,7 @@ function scaleOf(im: Frame, force: boolean) {
   // A centered rectangle can be aligned by coincidence. Require repeated boundaries.
   return Math.min(xEdges.size, yEdges.size) >= (force ? 1 : 3) ? n : 1
 }
-function fit(im: Frame, width: number, height: number) {
+function fit(im: Frame, width: number, height: number, crisp: boolean) {
   const scale = Math.min(width / im.width, height / im.height)
   const w = Math.max(1, Math.round(scale * im.width)),
     h = Math.max(1, Math.round(scale * im.height))
@@ -49,9 +49,14 @@ function fit(im: Frame, width: number, height: number) {
       ? im
       : pixelateImage(im, {
           mode: PixelationMode.Convert,
-          method: scale >= 1 ? PixelationMethod.Nearest : PixelationMethod.Structure,
+          method:
+            scale >= 1
+              ? PixelationMethod.Nearest
+              : crisp
+                ? PixelationMethod.Crisp
+                : PixelationMethod.Structure,
           targetSize: { width: w, height: h },
-          removeNoise: false,
+          removeNoise: crisp,
           alphaMode: 'premultiplied',
         })
   const data = new Uint8ClampedArray(width * height * 4)
@@ -71,10 +76,17 @@ export async function resample(source: Frame, input: Info, p: Preset) {
     modeBorderColor(source)
       .slice(0, 3)
       .every((v) => v >= 244)
-  const ready = (grid: string) => ({ im, grid, steps, whiteMatte })
+  let crisp = false
+  const ready = (grid: string) => ({ im, grid, steps, whiteMatte, crisp })
+  function resize(width: number, height: number) {
+    // Smooth high-color edges before palette mapping. Native grids bypass this path.
+    crisp = p.refine && p.noise !== 'off' && input.colors > 128 && (width < im.width || height < im.height)
+    if (crisp) steps.push('高色数原图用 Crisp 缩小，合并边缘近似色')
+    im = fit(im, width, height, crisp)
+  }
   if (p.grid === 'original') return ready('保留原格')
   if (p.grid === 'size') {
-    im = fit(im, p.width, p.height)
+    resize(p.width, p.height)
     return ready('指定尺寸')
   }
   const scale = scaleOf(im, p.grid === 'recover')
@@ -107,7 +119,7 @@ export async function resample(source: Frame, input: Info, p: Preset) {
   if (p.grid === 'recover') throw Error('未找到可靠格线，请指定尺寸或保留原格')
   if (Math.max(im.width, im.height) > 512) {
     const s = 256 / Math.max(im.width, im.height)
-    im = fit(im, Math.max(1, Math.round(im.width * s)), Math.max(1, Math.round(im.height * s)))
+    resize(Math.max(1, Math.round(im.width * s)), Math.max(1, Math.round(im.height * s)))
     steps.push('未找到稳定格线，暂按长边 256 格预览。可指定尺寸。')
   } else steps.push('未找到稳定格线，已保留原尺寸。')
   return ready('无稳定格线')

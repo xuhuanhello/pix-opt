@@ -74,6 +74,7 @@ export function info(im: Frame, p = packed(im)): Info {
     black = 0,
     edge = 0,
     missed = 0,
+    isolated = 0,
     solidBlack = 0
   for (let i = 0; i < p.length; i++) {
     const c = p[i]
@@ -84,6 +85,15 @@ export function info(im: Frame, p = packed(im)): Info {
       colors++
     }
     visible++
+    const left = i % w > 0,
+      right = i % w < w - 1
+    if (
+      p[i - w] !== c &&
+      p[i + w] !== c &&
+      (!left || (p[i - 1] !== c && p[i - w - 1] !== c && p[i + w - 1] !== c)) &&
+      (!right || (p[i + 1] !== c && p[i - w + 1] !== c && p[i + w + 1] !== c))
+    )
+      isolated++
     if (im.data[4 * i + 3] !== 255) soft++
     if (b[i]) {
       edge++
@@ -94,5 +104,5 @@ export function info(im: Frame, p = packed(im)): Info {
       if (i % w && p[i - 1] === 0 && p[i - w] === 0 && p[i - w - 1] === 0) solidBlack++
     }
   }
-  return { width: w, height: im.height, colors, soft, visible, black, edge, solidBlack, missed }
+  return { width: w, height: im.height, colors, soft, visible, black, edge, solidBlack, missed, isolated }
 }

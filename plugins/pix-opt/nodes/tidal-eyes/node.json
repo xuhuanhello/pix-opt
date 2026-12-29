@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "tidal-eyes",
+  "name": "青鳞精修",
+  "version": "1.0.0",
+  "description": "加强眼神，整理鳍缘和爪尖",
+  "base": "pixelize",
+  "palette": "palette.hex",
+  "defaults": {
+    "grid": "size",
+    "width": 307,
+    "height": 500,
+    "refine": true,
+    "noise": "clean",
+    "outline": "parts",
+    "maxColors": 16,
+    "tones": 3
+  },
+  "prompt": "prompt.md",
+  "protocol": "gemini-api-cli",
+  "params": {
+    "model": "gemini-nano-banana-3",
+    "size": "1K",
+    "count": 1
+  }
+}

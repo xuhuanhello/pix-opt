@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { rpc, start, context, type Snapshot, type Workspace } from './bridge'
 import type { Node } from '../graph'
+import type { Edit } from '../style'
 
 export type Change = (nodes: Node[]) => Node[]
 type Host = {
@@ -37,18 +38,18 @@ export function useWorkspace(host: Host) {
   function forget() {
     past.current = []
     future.current = []
+    lastEdit.current = { label: '', at: 0 }
   }
   async function load() {
     fail('')
     try {
-      const first = !live.current,
-        w = (await rpc({ op: 'init' })) as Workspace
+      const w = (await rpc({ op: 'init' })) as Workspace
       queue.current = []
       forget()
       live.current = w
       focus.current = w.active
       publish(w)
-      calls.current.arrive(w.active, first)
+      calls.current.arrive(w.active, true)
     } catch (e: any) {
       if (live.current) calls.current.notify(e.message)
       else fail(e.message || '连接失败')
@@ -58,6 +59,10 @@ export function useWorkspace(host: Host) {
   function receive(r: Snapshot) {
     const w = live.current!
     if (r.tick < w.tick || sending.current || queue.current.length) return
+    if (r.epoch !== w.epoch) {
+      void load()
+      return
+    }
     if (r.nodes) forget()
     adopt(r)
     if (r.nodes && r.active !== focus.current) {
@@ -70,11 +75,11 @@ export function useWorkspace(host: Host) {
     sending.current = true
     try {
       while (queue.current.length) {
-        // Let a moving slider or a run of strokes settle into one request.
+        // Let a moving slider settle into one request.
         await wait(90)
         const batch = queue.current
         queue.current = []
-        const { revision, nodes, tick } = live.current!
+        const { revision, nodes, tick, epoch } = live.current!
         const reply = (await rpc({
           op: 'graph',
           revision,
@@ -82,6 +87,11 @@ export function useWorkspace(host: Host) {
           active: focus.current,
           since: tick,
         })) as Snapshot
+        if (reply.epoch !== epoch) {
+          await load()
+          calls.current.notify('流程已在其他窗口切换')
+          return
+        }
         if (reply.conflict) {
           queue.current = [...batch, ...queue.current]
           forget()
@@ -133,6 +143,52 @@ export function useWorkspace(host: Host) {
     while (sending.current || queue.current.length) await wait(30)
     return live.current!
   }
+  async function savePixels(node: string, image: string, edits: Edit[]) {
+    const before = await saved()
+    const next = (await rpc({ op: 'savePixels', node, image, edits, revision: before.revision })) as Snapshot
+    past.current.push(before.nodes)
+    if (past.current.length > 60) past.current.shift()
+    future.current = []
+    adopt(next)
+    await saveFlow().catch((e) => calls.current.notify('笔触已应用，流程存盘失败。' + e.message))
+    return next.views[node].image!
+  }
+  const saving = useRef<Promise<void> | undefined>(undefined)
+  async function saveFlow() {
+    if (saving.current) return saving.current
+    saving.current = (async () => {
+      const w = await saved()
+      if (w.home || (!w.dirty && w.flow)) return
+      const result = await rpc({ op: 'flows', action: 'save', revision: w.revision })
+      if (w.epoch === live.current?.epoch && result.tick >= live.current.tick)
+        adopt({ flow: result.flow, dirty: result.dirty })
+    })().finally(() => {
+      saving.current = undefined
+    })
+    return saving.current
+  }
+  async function changeFlow(action: string, id?: string, title?: string) {
+    await saving.current
+    const w = await saved()
+    await rpc({ op: 'flows', action, id, title, revision: w.revision })
+    await load()
+  }
+  useEffect(() => {
+    if (ws?.home || !ws?.autosaveSeconds) return
+    const timer = setInterval(() => {
+      if (live.current?.dirty) void saveFlow().catch((e) => calls.current.notify(e.message))
+    }, ws.autosaveSeconds * 1000)
+    return () => clearInterval(timer)
+  }, [ws?.epoch, ws?.autosaveSeconds, ws?.home])
+  useEffect(() => {
+    if (!ws?.dirty) return
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = true
+    }
+    addEventListener('beforeunload', guard)
+    return () => removeEventListener('beforeunload', guard)
+  }, [ws?.dirty])
   useEffect(() => {
     let timer = 0,
       stopped = false
@@ -169,6 +225,9 @@ export function useWorkspace(host: Host) {
     mutate,
     focusOn,
     saved,
+    savePixels,
+    saveFlow,
+    changeFlow,
     undo: () => travel(past.current, future.current),
     redo: () => travel(future.current, past.current),
     canUndo: past.current.length > 0,

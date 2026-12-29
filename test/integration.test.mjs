@@ -1,3 +1,4 @@
+import { parse, stringify } from 'smol-toml'
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, mkdtemp, writeFile, rm, readdir } from 'node:fs/promises'
@@ -13,7 +14,7 @@ const src = join(root, 'in'),
   dir = join(root, 'out')
 await mkdir(src)
 await writeFile(file, sample)
-const env = { ...process.env, PIX_OPT_HOME: root, PIX_OPT_OUTPUT: dir, PIX_OPT_TEST_KEY: 'fixture-value' }
+const env = { ...process.env, PIX_OPT_HOME: root, PIX_OPT_OUTPUT: dir }
 const cli = async (...args) => JSON.parse(await command(root, env, ...args, '--json'))
 const mcp = (t) => connect(t, root, env)
 const read = async (f) => JSON.parse(await readFile(f, 'utf8'))
@@ -142,14 +143,14 @@ test('two providers via loopback only, consent gates, no key exposure or retry',
       type: 'openai',
       model: 'model-test',
       endpoint: base + '/v1/images/edits',
-      keyEnv: 'PIX_OPT_TEST_KEY',
+      api_key: 'fixture-value',
     },
     { name: 'reject', type: 'a1111', endpoint: base + '/redirect' },
   ]
-  await writeFile(join(root, 'providers.json'), JSON.stringify(config))
+  await writeFile(join(root, 'config.toml'), stringify({ providers: config }))
   const profiles = await cli('providers')
   assert.equal(profiles.profiles.length, 3)
-  assert.doesNotMatch(JSON.stringify(profiles), /fixture-value|PIX_OPT_TEST_KEY/)
+  assert.doesNotMatch(JSON.stringify(profiles), /fixture-value|api_key/)
   const args = ['compare', file, '--prompt', 'keep eyes', '--provider']
   await assert.rejects(cli(...args, 'edit'))
   const { invoke, call } = await mcp(t),
@@ -259,13 +260,13 @@ test('provider settings round trip, stale writes, key binding, listing and image
     ['chat', '/v1/chat/completions', '/v1/models'],
   ]) {
     const profile = { name: 'saved-' + type, endpoint: host + path, type, model: 'test-image' }
-    const input = { profile, stamp: prefs.stamp, auth: 'session', secret: 'secret-test' }
+    const input = { profile, stamp: prefs.stamp, secret: 'secret-test' }
     const count = seen.length
     prefs = await ui('saveProvider', input)
     assert.equal(seen.length, count)
     assert.equal(prefs.profiles.at(-1).ready, true)
     await assert.rejects(ui('saveProvider', input))
-    const saved = { old: profile.name, profile, stamp: prefs.stamp, auth: 'keep' }
+    const saved = { old: profile.name, profile, stamp: prefs.stamp }
     await assert.rejects(
       ui('discover', { ...saved, profile: { ...profile, endpoint: host + '/custom' + path } }),
     )
@@ -309,34 +310,41 @@ test('provider settings round trip, stale writes, key binding, listing and image
     },
   )
   assert.equal((await ui('init')).views.m.drawn.length, 3)
-  const path = join(root, 'providers.json')
-  assert.doesNotMatch(await readFile(path, 'utf8'), /secret-test|fixture-value/)
+  const path = join(root, 'config.toml')
+  assert.equal(
+    parse(await readFile(path, 'utf8')).providers.find((p) => p.name === 'saved-openai').api_key,
+    'secret-test',
+  )
   await assert.rejects(ui('removeProvider', { old: 'saved-openai', stamp: initial }))
   prefs = await ui('removeProvider', { old: 'saved-openai', stamp: prefs.stamp })
   assert.ok(!prefs.profiles.some((x) => x.name === 'saved-openai'))
   const profile = { type: 'a1111', endpoint: host + '/sdapi/v1/img2img', name: 'new name', strength: 0.46 }
-  prefs = await ui('saveProvider', { old: 'saved-a1111', profile, stamp: prefs.stamp, auth: 'none' })
+  prefs = await ui('saveProvider', { old: 'saved-a1111', profile, stamp: prefs.stamp })
   assert.equal(prefs.profiles.find((x) => x.name === 'new name').strength, 0.46)
-  assert.equal((await read(path)).find((x) => x.name === 'edit').keyEnv, 'PIX_OPT_TEST_KEY')
-  if (process.platform === 'win32') {
-    prefs = await ui('saveProvider', {
-      profile: { ...profile, name: 'DPAPI' },
-      stamp: prefs.stamp,
-      auth: 'windows',
-      secret: 'secret-test',
-    })
-    const { call: next, invoke: service } = await mcp(t)
-    const opened = await service('show_editor')
-    const lookup = await next('editor_ui', {
-      session: opened.session,
-      request: {
-        op: 'discover',
-        input: { old: 'DPAPI', stamp: prefs.stamp, profile: { ...profile, name: 'DPAPI' }, auth: 'keep' },
-      },
-    })
-    assert.equal(lookup._meta?.data?.models?.[0], 'test-image', lookup.content[0]?.text)
-    assert.equal(seen.at(-1).key, 'Bearer secret-test')
-    await ui('removeProvider', { old: 'DPAPI', stamp: prefs.stamp })
-    assert.deepEqual(await readdir(join(root, 'keys')), [])
-  }
+  assert.equal(prefs.autosaveSeconds, 60)
+  await ui('saveInterval', 30)
+  const next = await mcp(t)
+  const s = await next.invoke('show_editor')
+  const result = await next.call('editor_ui', { session: s.session, request: { op: 'preferences' } })
+  assert.equal(result._meta.data.autosaveSeconds, 30)
+  assert.doesNotMatch(JSON.stringify(result), /secret-test|fixture-value/)
+  assert.equal(
+    parse(await readFile(path, 'utf8')).providers.find((p) => p.name === 'edit').api_key,
+    'fixture-value',
+  )
+  assert.deepEqual(
+    (
+      await ui('discover', {
+        old: 'saved-chat',
+        stamp: prefs.stamp,
+        profile: {
+          name: 'saved-chat',
+          type: 'chat',
+          model: 'test-image',
+          endpoint: host + '/v1/chat/completions',
+        },
+      })
+    ).models,
+    ['test-image'],
+  )
 })

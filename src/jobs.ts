@@ -4,9 +4,9 @@ import { basename, extname, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { MAX_BYTES } from './pixels'
-import { presetSchema, parseStyle, type Result, type Edit, type Preset } from './style'
+import { presetSchema, parseStyle, refined, type Result, type Edit, type Preset } from './style'
 
-export const workdir = () => resolve(process.env.PIX_OPT_HOME || join(homedir(), '.pix-opt'))
+export const workdir = () => resolve(process.env.PIX_OPT_HOME || join(homedir(), '.pixopt'))
 export const exportDir = () => resolve(process.env.PIX_OPT_OUTPUT || join(homedir(), 'PixOpt', 'Exports'))
 export function checkImage(b: Buffer) {
   if (!b.length || b.length > MAX_BYTES) throw Error('图片大小超出 16 MiB 限制或文件为空')
@@ -21,6 +21,7 @@ export async function input(path: string) {
 }
 export async function style(path?: string) {
   if (!path || path === 'mech') return presetSchema.parse({})
+  if (path === 'refine') return { ...refined }
   if (path === 'auto') return presetSchema.parse({ name: '自适应', palette: [] })
   if ((await stat(path)).size > 100000) throw Error('预设文件过大')
   return parseStyle(await readFile(path, 'utf8'))

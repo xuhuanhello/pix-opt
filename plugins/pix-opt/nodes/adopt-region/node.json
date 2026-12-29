@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "adopt-region",
+  "version": "1.0.0",
+  "name": "局部采纳",
+  "description": "从候选图刷入细节，保留选区外像素",
+  "base": "python",
+  "inputs": [
+    "底图",
+    "候选图"
+  ],
+  "mask": true,
+  "result": "image",
+  "fields": [
+    {
+      "key": "lock",
+      "label": "锁定轮廓",
+      "type": "boolean",
+      "default": true
+    }
+  ]
+}

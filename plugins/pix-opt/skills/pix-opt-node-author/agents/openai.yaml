@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pix Opt 节点制作"
+  short_description: "把常用像素流程做成团队可共享的模板，编写并验证本地图片处理算法"
+  default_prompt: "使用 $pix-opt-node-author 把当前设置做成 Pix Opt 节点。"

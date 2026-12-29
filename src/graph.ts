@@ -8,8 +8,33 @@ export const MAX_DRAWN = 5
 export const WIDTH = 240
 export const GAP = 84
 export const PROMPT = '整理成清晰的像素美术，保持角色原姿态、构图和配色。外轮廓一格，保护眼睛和图案。'
+export const PIXEL_PROMPT =
+  '将参考图转成像素立绘。保持剪影、姿态、配色和透明区域。用连续的像素阶梯、清晰的单格轮廓和每个面 1–3 级明暗，保留眼神与标志性细节。避免渐变、抗锯齿、抖色和散点。'
+export const pixelDefaults = presetSchema.parse({
+  name: '像素化',
+  grid: 'size',
+  width: 307,
+  height: 500,
+  palette: [],
+  refine: true,
+})
 
 const link = z.string().max(40).default('')
+const generator = {
+  input: link,
+  // In a pixelize node an empty provider uses the source directly.
+  provider: z.string().max(64).default(''),
+  pick: z.string().max(80).default(''),
+  params: z
+    .object({
+      model: z.string().max(128).optional(),
+      size: z.string().max(16).optional(),
+      aspect: z.string().max(8).optional(),
+      count: z.number().int().min(1).max(3).optional(),
+    })
+    .strict()
+    .optional(),
+}
 const base = {
   id: z.string().min(1).max(40),
   x: z.number(),
@@ -31,11 +56,22 @@ export const nodeSchema = z.discriminatedUnion('kind', [
     .object({
       ...base,
       kind: z.literal('model'),
-      input: link,
-      provider: z.string().max(64).default(''),
+      ...generator,
       prompt: z.string().max(4000).default(PROMPT),
-      // An empty pick follows the newest drawing.
-      pick: z.string().max(80).default(''),
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
+      kind: z.literal('pixelize'),
+      ...generator,
+      prompt: z.string().max(4000).default(PIXEL_PROMPT),
+      settings: z
+        .preprocess(
+          (fields) => (fields && typeof fields === 'object' ? { ...pixelDefaults, ...fields } : fields),
+          presetSchema,
+        )
+        .default(pixelDefaults),
     })
     .strict(),
   z.object({ ...base, kind: z.literal('compare'), a: link, b: link }).strict(),
@@ -44,6 +80,11 @@ export type Node = z.output<typeof nodeSchema>
 export type Kind = Node['kind']
 export type Port = 'input' | 'a' | 'b'
 export type Of<K extends Kind> = Extract<Node, { kind: K }>
+export type GeneratorNode = Of<'model' | 'pixelize'>
+export const isGenerator = (node: Node): node is GeneratorNode =>
+  node.kind === 'model' || node.kind === 'pixelize'
+export const isResult = (node: Node): node is Of<'tidy' | 'pixelize'> =>
+  node.kind === 'tidy' || node.kind === 'pixelize'
 export type Comparison = NonNullable<Report['comparison']>
 export type View = {
   state: 'ready' | 'busy' | 'idle' | 'error'
@@ -56,6 +97,7 @@ export type View = {
   report?: Report
   comparison?: Comparison
   drawn?: string[]
+  current?: string
   working?: boolean
 }
 

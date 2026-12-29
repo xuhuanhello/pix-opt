@@ -10,6 +10,8 @@ import {
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { Session, html } from './workbench'
+import { prepareImages } from './commands'
+import { catalog } from './library'
 import { batch, style } from './jobs'
 import { presetSchema, VERSION } from './style'
 
@@ -50,11 +52,11 @@ const id = {
 const basic = {
   ...id,
   input: { ...string, description: 'Absolute PNG/JPEG path' },
-  preset: { ...string, description: 'mech, auto, or absolute JSON, GPL or HEX path' },
+  preset: { ...string, description: 'mech, refine, auto, or absolute JSON, GPL or HEX path' },
   settings: {
     type: 'object',
     description:
-      'Partial preset. grid auto/original/recover/size; width, height, alpha, background keep/edge, maxColors 2..20, palette and locked hex arrays, outline parts/outer/keep, trimDouble, tones 1..3, noise off/review/clean, island 1..48.',
+      'Partial preset. grid auto/original/recover/size; width, height, alpha, background keep/edge, maxColors 2..20, palette and locked hex arrays, outline parts/outer/keep, trimDouble, refine, blackSeams, tones 1..3, noise off/review/clean, island 1..48.',
   },
   edits: {
     type: 'array',
@@ -82,7 +84,7 @@ const tools: Tool[] = [
   {
     ...tool(
       'show_editor',
-      'Open the Pix Opt node canvas in the thread panel. Pass {} to start empty or a path to add a picture with its tidied result.',
+      'Open Pix Opt in the thread panel. Pass {} for the workflow library or an image to start directly on the canvas.',
       editor,
     ),
     _meta: { ui: { resourceUri: uri }, 'openai/ui': { entrypoints: [{ type: 'thread' }] } },
@@ -103,6 +105,39 @@ const tools: Tool[] = [
     { ...basic, includeImage: { type: 'boolean' } },
   ),
   tool(
+    'inspect_pixels',
+    'Read a node at integer zoom with a 1px grid. Returns a PNG crop and exact RGBA. Use 0-based x,y. For a comparison inspect its a and b inputs at the same location.',
+    {
+      session: id.session,
+      node: string,
+      x: { type: 'integer' },
+      y: { type: 'integer' },
+      zoom: { type: 'integer' },
+      span: { type: 'integer' },
+    },
+    ['session', 'node', 'x', 'y'],
+  ),
+  tool(
+    'nodes',
+    'List installed Pix Opt templates and algorithms, or check one by id. Does not run code.',
+    { action: string, id: string },
+    ['action'],
+  ),
+  tool(
+    'canvas',
+    'Inspect nodes, links, metrics and revision. With revision, apply atomic ops. add requires node {id,kind,input?,settings?,a?,b?,path?}. Image path must be absolute. pixelize uses the source locally unless provider is set. Use addTemplate(template,id,input?,provider?) with a template ID from nodes. Omit provider to match a local profile, or explicitly pass an empty string for local pixelization. Other ops: move(id,x,y), connect(from,to,port), disconnect(to,port), detach(id) removes links, remove(id), tune(id,settings) for tidy or pixelize, brief(id,provider?,prompt?,params?) for model or pixelize, select(id) for tidy. Ports input/a/b. No model calls.',
+    { ...id, ops: { type: 'array', items: { type: 'object' } } },
+    ['session'],
+    true,
+  ),
+  tool(
+    'flows',
+    'List local workflows, or use new, save, open, home, copy, rename, archive, restore with revision. open, copy, rename, archive and restore take id. Switching saves edits first. No model calls.',
+    { ...id, action: string, id: string, title: string },
+    ['session', 'action'],
+    true,
+  ),
+  tool(
     'save_preset',
     'Save category colors and rules, excluding image-specific edits.',
     { ...id, directory, name: string },
@@ -111,8 +146,8 @@ const tools: Tool[] = [
   ),
   tool(
     'export_png',
-    'Write a PNG copy and matching JSON report for the given revision.',
-    { ...id, directory },
+    'Write a PNG for the given revision. Pass node for a specific image, tidy or pixelize result. Tidy and pixelize also write a JSON report.',
+    { ...id, directory, node: string },
     ['session', 'revision', 'directory'],
     true,
   ),
@@ -158,7 +193,7 @@ function add(s: Session) {
 }
 async function options(args: any) {
   const p = args.preset
-    ? await style(['mech', 'auto'].includes(args.preset) ? args.preset : absolute(args.preset))
+    ? await style(['mech', 'refine', 'auto'].includes(args.preset) ? args.preset : absolute(args.preset))
     : undefined
   return { ...p, ...z.record(z.string(), z.unknown()).parse(args.settings ?? {}) }
 }
@@ -171,18 +206,39 @@ api.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     if (!spec || Object.keys(a).some((k) => !Object.hasOwn(spec.inputSchema.properties!, k)))
       throw Error('无效工具或参数')
     if (n === 'editor_ui') return { content: [], _meta: { data: await find(a.session).rpc(a.request) } }
+    if (n === 'nodes') return textResult(await catalog(a.action, a.id))
     if (n === 'batch') {
       const p = presetSchema.parse(await options(a))
       if (!p.palette.length) throw Error('批量处理前需保存类别色卡')
       return textResult(await batch(absolute(a.input), absolute(a.directory), p))
     }
     const s = a.session ? find(a.session) : new Session()
+    if (n === 'inspect_pixels') {
+      if (!a.session) throw Error('缺少 session')
+      const { area, png } = await s.inspectNode(z.string().parse(a.node), a)
+      return {
+        content: [
+          ...textResult(area).content,
+          { type: 'image' as const, mimeType: 'image/png', data: png.toString('base64') },
+        ],
+      }
+    }
+    if (n === 'canvas' || n === 'flows') {
+      if (!a.session) throw Error('缺少 session')
+      const v = z.number().int().optional().parse(a.revision)
+      if (n === 'flows') return textResult(await s.flows(a, v))
+      const ops = await prepareImages(
+        a.ops,
+        (file) => s.rpc({ op: 'asset', file }) as Promise<{ id: string }>,
+      )
+      return textResult(await s.canvas(ops, v))
+    }
     if (n === 'export_png' || n === 'save_preset') {
       if (!a.session) throw Error('缺少 session')
       const v = z.number().int().parse(a.revision)
       return textResult(
         n === 'export_png'
-          ? await s.export(v, absolute(a.directory))
+          ? await s.export(v, absolute(a.directory), z.string().optional().parse(a.node))
           : { path: await s.saveStyle(v, absolute(a.directory), z.string().optional().parse(a.name)) },
       )
     }

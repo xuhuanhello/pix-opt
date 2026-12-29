@@ -2,15 +2,21 @@ import { App } from '@modelcontextprotocol/ext-apps'
 import { VERSION, type Preset } from '../style'
 import type { ProfileDraft } from '../protocol'
 import type { Node, View } from '../graph'
+import type { Flow } from '../flows'
+import type { Library } from '../library'
 
 export type Source = { name: string; data: string }
 export type Profile = ProfileDraft & {
   ready: boolean
   version: string
-  auth: 'env' | 'windows' | 'none' | 'session'
+  hasKey: boolean
 }
 export type Snapshot = {
   session: string
+  home: boolean
+  dirty: boolean
+  flow: Flow['info'] | null
+  epoch: number
   revision: number
   tick: number
   active: string
@@ -19,10 +25,12 @@ export type Snapshot = {
   conflict?: boolean
 }
 export type Workspace = Snapshot & {
+  library: Library
   nodes: Node[]
   base: Preset
   presets: Preset[]
   profiles: Profile[]
+  autosaveSeconds: number
   config: string
   output: string
   warning?: string
@@ -84,6 +92,8 @@ export function context(w: Workspace) {
     view = w.views[w.active]
   const compact = {
     session: w.session,
+    flow: w.flow,
+    home: w.home,
     revision: w.revision,
     name: view?.name,
     ...(node?.kind === 'tidy' ? { settings: node.settings, edits: node.edits.length } : {}),

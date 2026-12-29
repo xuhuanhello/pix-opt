@@ -7,6 +7,18 @@ export type Inset = { top: number; right: number; bottom: number; left: number }
 
 // Pixel editor zoom
 export const MAX_ZOOM = 40
+export function gridState(z: number, enabled: boolean | undefined, peek: boolean) {
+  if (peek) return { available: false, visible: false, text: '已隐藏', hint: '查看原图时隐藏网格' }
+  // At 1× even a one-pixel rule would cover every pixel.
+  if (z < 2) return { available: true, visible: false, text: '网格 2×', hint: '放大到 2× 并显示网格' }
+  const visible = enabled ?? z >= 4
+  return {
+    available: true,
+    visible,
+    text: visible ? '网格开' : '网格关',
+    hint: visible ? '隐藏像素网格' : '显示像素网格',
+  }
+}
 // Auto-fit is a command, never an implicit step in the manual zoom ladder.
 export function stepZoom(z: number, delta: number) {
   if (!delta || (delta < 0 && z <= 1) || (delta > 0 && z >= MAX_ZOOM)) return z
