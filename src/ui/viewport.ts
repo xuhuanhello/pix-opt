@@ -10,7 +10,7 @@ export const MAX_ZOOM = 40
 export function gridState(z: number, enabled: boolean | undefined, peek: boolean) {
   if (peek) return { available: false, visible: false, text: '已隐藏', hint: '查看原图时隐藏网格' }
   // At 1× even a one-pixel rule would cover every pixel.
-  if (z < 2) return { available: true, visible: false, text: '网格 2×', hint: '放大到 2× 并显示网格' }
+  if (z < 2) return { available: true, visible: false, text: '显示网格', hint: '放大到 2× 并显示网格' }
   const visible = enabled ?? z >= 4
   return {
     available: true,
@@ -49,6 +49,39 @@ export function wirePath(a: Point, b: Point) {
   const bend = Math.max(Math.abs(b.x - a.x) * 0.5, 40)
   return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`
 }
+/**
+ * The wire between two cards. One that runs left to right and would pass behind a third card goes
+ * around it, otherwise it seems to leave from that card.
+ */
+export function routeWire(a: Point, b: Point, others: Box[]): { path: string; middle: Point } {
+  const direct = { path: wirePath(a, b), middle: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
+  if (b.x <= a.x) return direct
+  const bend = Math.max((b.x - a.x) * 0.5, 40)
+  const hidden = others.filter((box) => {
+    for (let t = 0.04; t < 1; t += 0.04) {
+      const s = 1 - t
+      const x = s ** 3 * a.x + 3 * s * s * t * (a.x + bend) + 3 * s * t * t * (b.x - bend) + t ** 3 * b.x
+      const y = (s ** 3 + 3 * s * s * t) * a.y + (3 * s * t * t + t ** 3) * b.y
+      if (inside(box, { x, y })) return true
+    }
+    return false
+  })
+  if (!hidden.length) return direct
+  const wall = bounds(hidden),
+    above = wall.y - 20,
+    below = wall.y + wall.h + 20
+  const lane = direct.middle.y - above <= below - direct.middle.y ? above : below
+  const left = Math.max(a.x + 8, wall.x),
+    right = Math.max(left, Math.min(b.x - 8, wall.x + wall.w))
+  const rise = (left - a.x) / 2,
+    fall = (b.x - right) / 2
+  return {
+    path:
+      `M ${a.x} ${a.y} C ${a.x + rise} ${a.y}, ${left - rise} ${lane}, ${left} ${lane} ` +
+      `L ${right} ${lane} C ${right + fall} ${lane}, ${b.x - fall} ${b.y}, ${b.x} ${b.y}`,
+    middle: { x: (left + right) / 2, y: lane },
+  }
+}
 export function bounds(boxes: Box[]): Box {
   const x = Math.min(...boxes.map((b) => b.x)),
     y = Math.min(...boxes.map((b) => b.y))
@@ -65,6 +98,8 @@ export const overlaps = (a: Box, b: Box) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 
 export const clampScale = (k: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, k))
+/** Card text shrinks and grows less than the canvas does, so names stay readable in an overview. */
+export const typeScale = (k: number) => Math.round(Math.min(1.7, Math.max(0.8, 1 / k)) * 100) / 100
 /** Scales around a screen point, so whatever is under the pointer stays there. */
 export function zoomAround(cam: Camera, k: number, at: Point): Camera {
   const next = clampScale(k)

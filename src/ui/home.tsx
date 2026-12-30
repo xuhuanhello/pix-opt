@@ -1,26 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Plus,
   Search,
   Copy,
   Pencil,
   Workflow,
-  Settings2,
+  Settings,
   ImagePlus,
   Play,
-  ChevronRight,
   Archive,
   ArchiveRestore,
 } from 'lucide-react'
 import type { FlowItem } from '../flows'
 import { rpc, url } from './bridge'
+import { NameDialog } from './controls'
 
 type Props = {
   change: (action: string, id?: string, title?: string) => Promise<void>
   pick: () => void
   sample: () => void
   settings: () => void
-  notify: (msg: string) => void
+  notify: (msg: string, bad?: boolean) => void
 }
 type Intent = { action: 'new' | 'copy' | 'rename'; id?: string; name: string }
 const titles = { new: '新建流程', copy: '复制流程', rename: '重命名' }
@@ -30,6 +30,19 @@ const colors = {
   model: 'var(--violet)',
   pixelize: 'var(--mint)',
   compare: 'var(--mint)',
+}
+/** What happens after a picture is dropped in. Shown wherever the first picture can be chosen. */
+export function Steps() {
+  return (
+    <ol className="steps">
+      {['导入后自动整理成像素图', '选配色，对比整理前后', '满意了点右上角导出'].map((step, i) => (
+        <li key={step}>
+          <b>{i + 1}</b>
+          {step}
+        </li>
+      ))}
+    </ol>
+  )
 }
 function MiniMap({ nodes }: { nodes: FlowItem['layout'] }) {
   if (nodes.length < 2) return null
@@ -71,21 +84,14 @@ export function Home({ change, pick, sample, settings, notify }: Props) {
     [query, search] = useState(''),
     [intent, ask] = useState<Intent>(),
     [busy, setBusy] = useState(false)
-  const dialog = useRef<HTMLDialogElement>(null)
   const [archived, showArchived] = useState(false)
   const refresh = () =>
     rpc({ op: 'flows', action: 'list', covers: true })
       .then((r) => setList(r.flows))
-      .catch((e) => notify(e.message))
+      .catch((e) => notify(e.message, true))
   useEffect(() => {
     void refresh()
   }, [])
-  useEffect(() => {
-    if (intent) {
-      dialog.current?.showModal()
-      dialog.current?.querySelector('input')?.select()
-    }
-  }, [intent])
   async function run(action: string, id?: string, title?: string) {
     if (busy) return
     setBusy(true)
@@ -100,7 +106,7 @@ export function Home({ change, pick, sample, settings, notify }: Props) {
         await refresh()
       }
     } catch (e: any) {
-      notify(e.message)
+      notify(e.message, true)
     } finally {
       setBusy(false)
     }
@@ -115,7 +121,7 @@ export function Home({ change, pick, sample, settings, notify }: Props) {
         <strong>Pix Opt</strong>
         <span className="spacer" />
         <button onClick={settings}>
-          <Settings2 />
+          <Settings />
           设置
         </button>
       </header>
@@ -158,13 +164,13 @@ export function Home({ change, pick, sample, settings, notify }: Props) {
           <div className="empty-flows">
             <button onClick={pick}>
               <ImagePlus />
-              <b>拖入图片，开始第一个流程</b>
-              <small>PNG / JPEG</small>
+              <b>拖入图片，或点这里选择</b>
+              <small>PNG / JPEG，可以一次选多张</small>
             </button>
+            <Steps />
             <button className="text" onClick={sample}>
               <Play />
               试用示例
-              <ChevronRight />
             </button>
           </div>
         ) : !results?.length ? (
@@ -243,34 +249,14 @@ export function Home({ change, pick, sample, settings, notify }: Props) {
         )}
       </div>
       {intent && (
-        <dialog className="flow-name" ref={dialog} onCancel={() => ask(undefined)}>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              const title = String(new FormData(e.currentTarget).get('title')).trim()
-              if (title) void run(intent.action, intent.id, title)
-            }}
-          >
-            <strong>{titles[intent.action]}</strong>
-            <input
-              autoFocus
-              aria-label="流程名称"
-              required
-              maxLength={64}
-              name="title"
-              placeholder="流程名称"
-              defaultValue={intent.name}
-            />
-            <div>
-              <button type="button" onClick={() => ask(undefined)}>
-                取消
-              </button>
-              <button disabled={busy} type="submit" className="primary">
-                {intent.action === 'new' ? '创建' : '确定'}
-              </button>
-            </div>
-          </form>
-        </dialog>
+        <NameDialog
+          title={titles[intent.action]}
+          value={intent.name}
+          confirm={intent.action === 'new' ? '创建' : '确定'}
+          busy={busy}
+          submit={(name) => void run(intent.action, intent.id, name)}
+          close={() => ask(undefined)}
+        />
       )}
     </div>
   )

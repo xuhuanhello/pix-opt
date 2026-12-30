@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 
+const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+/** A shortcut as this keyboard writes it, from "s", "shift z" or "enter". */
+export function keys(combo: string) {
+  const [last, shift] = combo.split(' ').reverse(),
+    key = last[0].toUpperCase() + last.slice(1)
+  return mac ? (shift ? '⇧⌘' : '⌘') + key : 'Ctrl + ' + (shift ? 'Shift + ' : '') + key
+}
+
 export function Group({ title, children }: { title: ReactNode; children: ReactNode }) {
   return (
     <section className="group">
@@ -99,6 +107,8 @@ export type Item = {
   hint?: string
   disabled?: boolean
   danger?: boolean
+  /** Starts a new section of the menu. */
+  split?: boolean
 }
 /** A floating list. Closes on Escape, on a choice, and on a press anywhere else. */
 export function Menu({
@@ -151,12 +161,12 @@ export function Menu({
   return (
     <div ref={box} className="menu" role="menu" data-ui style={place}>
       {title && <p>{title}</p>}
-      {items.map(({ id, label, icon: Icon, hint, disabled, danger, run }) => (
+      {items.map(({ id, label, icon: Icon, hint, disabled, danger, split, run }, i) => (
         <button
           key={id}
           role="menuitem"
           disabled={disabled}
-          className={danger ? 'danger' : ''}
+          className={(danger ? 'danger' : '') + (split && i ? ' split-above' : '')}
           onClick={() => {
             close()
             run()
@@ -170,6 +180,66 @@ export function Menu({
         </button>
       ))}
     </div>
+  )
+}
+/** Asks for a flow name. The answer is trimmed and never empty. */
+export function NameDialog({
+  title,
+  value,
+  confirm,
+  busy,
+  submit,
+  close,
+}: {
+  title: string
+  value: string
+  confirm: string
+  busy: boolean
+  submit: (name: string) => void
+  close: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    dialog.current!.showModal()
+    dialog.current!.querySelector('input')!.select()
+  }, [])
+  return (
+    <dialog
+      className="flow-name"
+      ref={dialog}
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          const name = String(new FormData(e.currentTarget).get('title')).trim()
+          if (name) submit(name)
+        }}
+      >
+        <strong>{title}</strong>
+        <input
+          autoFocus
+          aria-label="流程名称"
+          required
+          maxLength={64}
+          name="title"
+          placeholder="流程名称"
+          defaultValue={value}
+        />
+        <div>
+          <button type="button" onClick={close}>
+            取消
+          </button>
+          <button disabled={busy} type="submit" className="primary">
+            {confirm}
+          </button>
+        </div>
+      </form>
+    </dialog>
   )
 }
 export const backgrounds = ['棋盘格', '浅色', '深色']

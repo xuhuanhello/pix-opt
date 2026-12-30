@@ -1,6 +1,6 @@
 {
   "name": "pix-opt",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Local pixel-art refinement, shared palettes, outlines and multi-model comparison for Codex.",
   "author": {
     "name": "xuhuanhello"

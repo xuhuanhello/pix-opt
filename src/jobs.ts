@@ -83,6 +83,9 @@ export const safeStem = (name: string) =>
   basename(name, extname(name))
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .slice(0, 90) || 'sprite'
+/** A drawing without a source picture is named after its service, which then needs no repeating. */
+export const outputStem = (name: string, provider?: string) =>
+  safeStem(name) + (provider && provider !== name ? '.' + safeStem(provider) : '')
 export const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 export async function unique(dir: string, name: string, extension: string, data: Buffer | string) {
   await mkdir(dir, { recursive: true })
@@ -108,7 +111,7 @@ export async function save(
   edits: Edit[] = [],
   provider?: string,
 ) {
-  const base = safeStem(name) + (provider ? '.' + safeStem(provider) : '') + '.pix'
+  const base = outputStem(name, provider) + '.pix'
   const png = Buffer.from(result.png, 'base64')
   const path = await unique(dir, base, '.png', png)
   const entry = {

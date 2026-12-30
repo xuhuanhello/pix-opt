@@ -1,16 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import {
-  Check,
-  ChevronDown,
-  Columns2,
-  Import,
-  LockKeyhole,
-  LockKeyholeOpen,
-  Minus,
-  Plus,
-  RotateCcw,
-  Save,
-} from 'lucide-react'
+import { Check, ChevronDown, Columns2, Import, LockKeyhole, RotateCcw, Save } from 'lucide-react'
 import { Picture } from './pictures'
 import { defaults, refined, parseStyle, type Preset } from '../style'
 import { retune, type Of, type View } from '../graph'
@@ -120,28 +109,7 @@ export function TidyPanel({
   }
   return (
     <>
-      <Group
-        title={
-          <span className="style-tools">
-            整理风格
-            <span className="spacer" />
-            <button title="导入 JSON、HEX 或 GPL" aria-label="导入预设" onClick={() => file.current?.click()}>
-              <Import />
-            </button>
-            <button
-              title="把当前设置存成预设"
-              aria-label="保存预设"
-              aria-expanded={naming !== undefined}
-              onClick={() => name(naming === undefined ? p.name : undefined)}
-            >
-              <Save />
-            </button>
-            <button title="恢复默认设置" aria-label="恢复默认设置" onClick={() => set(defaults)}>
-              <RotateCcw />
-            </button>
-          </span>
-        }
-      >
+      <Group title="整理风格">
         <div className="style-list" role="group" aria-label="风格预设">
           {builtin.map(({ preset, purpose }) => (
             <button
@@ -206,6 +174,24 @@ export function TidyPanel({
             </span>
           )}
         </button>
+        <div className="style-actions">
+          <button title="导入 JSON、HEX 或 GPL" onClick={() => file.current?.click()}>
+            <Import />
+            导入预设
+          </button>
+          <button
+            title="把当前设置存成预设"
+            aria-expanded={naming !== undefined}
+            onClick={() => name(naming === undefined ? p.name : undefined)}
+          >
+            <Save />
+            存为预设
+          </button>
+          <button title="全部参数恢复成默认" onClick={() => set(defaults)}>
+            <RotateCcw />
+            恢复默认
+          </button>
+        </div>
         <input
           ref={file}
           hidden
@@ -321,25 +307,23 @@ export function TidyPanel({
               {color}
             </label>
             <button
-              title={locked ? '解除锁定' : '锁定这个颜色，整理时一定保留'}
-              aria-label={locked ? '解除锁定' : '锁定颜色'}
+              title={locked ? '点击解除锁定' : '锁定这个颜色，整理时一定保留'}
               aria-pressed={locked}
               onClick={() =>
                 set({ locked: locked ? p.locked.filter((c) => c !== color) : [...p.locked, color] })
               }
             >
-              {locked ? <LockKeyhole /> : <LockKeyholeOpen />}
+              {locked ? '已锁定' : '锁定'}
             </button>
             <button
-              title="从色卡移除"
-              aria-label="从色卡移除"
+              title="从色卡移除这个颜色"
               disabled={colors.length < 3 || locked || (color === '#000000' && p.outline !== 'keep')}
               onClick={() => set({ palette: colors.filter((c) => c !== color) })}
             >
-              <Minus />
+              移除
             </button>
-            <label className="add" title="添加颜色">
-              <Plus />
+            <label className="add" title="给色卡添加一个颜色">
+              添加
               <ColorInput
                 value="#FFFFFF"
                 label="添加颜色"
@@ -477,7 +461,16 @@ export function TidyPanel({
                   <b>{report.output.solidBlack}</b>
                 </Row>
               )}
-              <p>{[report.grid, ...report.steps].join('。')}</p>
+              <Row title="像素网格">
+                <b>{report.grid}</b>
+              </Row>
+              {report.steps.length > 0 && (
+                <ul className="report-steps">
+                  {report.steps.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ul>
+              )}
               {report.replaced > 0 && (
                 <Row title="已清理异色">
                   <b>{report.replaced} 处</b>

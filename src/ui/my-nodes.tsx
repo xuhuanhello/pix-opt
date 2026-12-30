@@ -146,7 +146,7 @@ export function MyNodes(props: LibraryProps) {
                 required
                 maxLength={64}
                 value={name}
-                placeholder="例如  深海角色精修"
+                placeholder="例如 深海角色精修"
                 onChange={(e) => rename(e.target.value)}
               />
             </label>
@@ -161,7 +161,8 @@ export function MyNodes(props: LibraryProps) {
                 onChange={(e) => setId(e.target.value)}
               />
             </label>
-            <small>仅保存可复用参数。图片、单图笔触和密钥会留在本机。</small>
+            <small>目录 ID 是保存时的文件夹名，用小写字母、数字和短横线。</small>
+            <small>只保存能重复用的参数，不包含图片、笔触和密钥。</small>
             <footer>
               <button type="button" onClick={close}>
                 取消
@@ -267,8 +268,9 @@ export function MyNodes(props: LibraryProps) {
                 </div>
               ))}
             </div>
-            <div className="lib-path" title="将节点目录放在这里，点击刷新">
-              {data.folder}
+            <div className="lib-path">
+              <span>把节点文件夹放到这里，再点刷新</span>
+              <code title={data.folder}>{data.folder}</code>
             </div>
           </>
         )}

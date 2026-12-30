@@ -5,7 +5,8 @@ import {
   X,
   Trash2,
   Check,
-  Settings2,
+  Settings,
+  SlidersHorizontal,
   RefreshCcw,
   LoaderCircle,
   Server,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react'
 import { rpc, type Profile } from './bridge'
 import { endpoints, isLocal, localTools, resolveEndpoint, modelListUrl, type Protocol } from '../protocol'
+import { keys } from './controls'
 import { AuthInput, BaseUrlInput, ModelSelect, ProviderSelect } from './selector'
 
 const choices = (Object.keys(endpoints) as Protocol[]).map((id) => ({
@@ -85,7 +87,7 @@ export default function ProviderSettings({ selected, close, onChange, config, on
       }}
     >
       <div className="settings-top">
-        <Settings2 />
+        <Settings />
         <h2>设置</h2>
         <div className="spacer" />
         <button aria-label="关闭设置" title="关闭设置" disabled={busy} onClick={exit}>
@@ -128,7 +130,7 @@ export default function ProviderSettings({ selected, close, onChange, config, on
               onClick={() => navigate(general)}
               className={current === general ? 'selected' : ''}
             >
-              <Settings2 />
+              <SlidersHorizontal />
               通用设置
             </button>
             <h3>模型服务</h3>
@@ -144,12 +146,13 @@ export default function ProviderSettings({ selected, close, onChange, config, on
               <button
                 disabled={busy}
                 key={p.name}
-                title={p.name}
+                title={p.name + (p.ready ? '' : '，还没装好对应的命令行工具')}
                 className={p.name === current ? 'selected' : ''}
                 onClick={() => navigate(p.name)}
               >
                 <i className={p.ready ? 'available' : 'missing'} />
                 <span>{p.name}</span>
+                {!p.ready && <small>未安装</small>}
               </button>
             ))}
           </div>
@@ -253,7 +256,7 @@ function General({
             </button>
           ))}
         </div>
-        <small>只保存有改动的流程和笔触。Ctrl + S 可立即保存。</small>
+        <small>只保存有改动的流程和笔触。按 {keys('s')} 可立即保存。</small>
         <div className="config-path">
           <strong>配置文件</strong>
           <code>{config}</code>
@@ -533,7 +536,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
           {type === 'a1111' && (
             <>
               <div className="setting-line">
-                <small>留空使用当前检查点</small>
+                <small>留空时用 WebUI 当前加载的模型。</small>
                 {model && (
                   <button
                     onClick={() => {
@@ -545,8 +548,9 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
                   </button>
                 )}
               </div>
-              <label className="setting-line">
-                重绘强度
+              <label className="strength">
+                <span>重绘强度</span>
+                <b>{strength.toFixed(2)}</b>
                 <input
                   type="range"
                   min="0"
@@ -558,7 +562,7 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
                     dirty()
                   }}
                 />
-                {strength.toFixed(2)}
+                <small>越小越贴近原图，越大改动越多。</small>
               </label>
             </>
           )}
@@ -582,8 +586,9 @@ function Editor({ prefs, old, busy, working, mark, exit, changed }: EditorProps)
       ) : (
         <div className="settings-actions">
           {old && (
-            <button disabled={busy} title="移除服务" aria-label="移除服务" onClick={() => remove(true)}>
+            <button disabled={busy} className="danger" onClick={() => remove(true)}>
               <Trash2 />
+              移除服务
             </button>
           )}
           <div className="spacer" />

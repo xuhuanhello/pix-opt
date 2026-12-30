@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const VERSION = '0.3.1'
+export const VERSION = '0.3.2'
 export const MECH = [
   '#000000',
   '#16161C',

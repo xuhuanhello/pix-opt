@@ -24,7 +24,7 @@ import {
 import type { Edit } from '../style'
 import type { Of, View } from '../graph'
 import { DraftCanvas, LeaveDialog, useDraft, type SavePixels } from './draft'
-import { Background } from './controls'
+import { Background, keys } from './controls'
 import { Picture, usePicture } from './pictures'
 import { Split } from './node'
 import { MAX_ZOOM, anchoredZoom, gridState, stepZoom, type Point } from './viewport'
@@ -347,6 +347,7 @@ export function PixelEditor({
   }
   const place = (p: Point): CSSProperties => ({ left: p.x * z, top: p.y * z, width: z, height: z })
   const needsColor = tool === 'paint' || tool === 'fill'
+  const current = tools.find((t) => t[0] === tool)!
   return (
     <dialog
       ref={modal}
@@ -370,22 +371,20 @@ export function PixelEditor({
         )}
         {compareWith ? (
           <div className="compare-names">
-            <strong title={compareWith}>
+            <div title={compareWith}>
               <b>左</b>
-              {compareWith}
+              <strong>{compareWith}</strong>
               <span className="detail-size">
-                {' '}
                 {before?.width} × {before?.height}
               </span>
-            </strong>
-            <strong title={caption}>
+            </div>
+            <div title={caption}>
               <b>右</b>
-              {caption}
+              <strong>{caption}</strong>
               <span className="detail-size">
-                {' '}
                 {view?.width} × {view?.height}
               </span>
-            </strong>
+            </div>
           </div>
         ) : (
           <strong title={caption}>{caption}</strong>
@@ -397,6 +396,13 @@ export function PixelEditor({
         )}
         {view?.state === 'busy' && <LoaderCircle className="spin" aria-label="整理中" />}
         <div className="spacer" />
+        {!preview && !spots.length && (
+          <span className="tool-hint">
+            <b>{current[2]}</b>
+            {current[4]}
+          </span>
+        )}
+        {!preview && !spots.length && <div className="spacer" />}
         {spots.length > 0 && (
           <div className="pager">
             <button aria-label="上一处建议" onClick={() => goTo(at < 0 ? -1 : at - 1)}>
@@ -426,16 +432,28 @@ export function PixelEditor({
           </>
         ) : (
           <>
-            <button className="icon" title="撤销" aria-label="撤销" disabled={!undo} onClick={undo}>
+            <button
+              className="icon"
+              title={'撤销 · ' + keys('z')}
+              aria-label="撤销"
+              disabled={!undo}
+              onClick={undo}
+            >
               <Undo2 />
             </button>
-            <button className="icon" title="重做" aria-label="重做" disabled={!redo} onClick={redo}>
+            <button
+              className="icon"
+              title={'重做 · ' + keys('shift z')}
+              aria-label="重做"
+              disabled={!redo}
+              onClick={redo}
+            >
               <Redo2 />
             </button>
             <button
               className="save-draft"
               aria-label="保存笔触"
-              title="保存到画布 · Ctrl + S"
+              title={'保存到画布 · ' + keys('s')}
               disabled={!draft.dirty || draft.saving}
               onClick={() => void draft.commit()}
             >
@@ -451,7 +469,7 @@ export function PixelEditor({
             {tools.map(([id, Icon, label, shortcut, hint]) => (
               <button
                 key={id}
-                title={hint + ' · ' + shortcut}
+                title={hint + '，快捷键 ' + shortcut}
                 aria-pressed={tool === id}
                 onClick={() => setTool(id)}
               >
@@ -601,16 +619,6 @@ export function PixelEditor({
         </button>
         <Background bg={bg} setBg={setBg} />
         <div className="zoom">
-          {preview && (
-            <button
-              className="jump-zoom"
-              aria-label={z >= 8 ? '查看原始大小' : '放大到 8 倍'}
-              title={z >= 8 ? '查看原始大小' : '放大到 8 倍'}
-              onClick={() => zoomTo(z >= 8 ? 1 : 8)}
-            >
-              {z >= 8 ? '1×' : '8×'}
-            </button>
-          )}
           <button
             className="icon"
             title="缩小"
@@ -633,6 +641,16 @@ export function PixelEditor({
           <button className="icon" title="适应窗口" aria-label="适应窗口" onClick={reset}>
             <Scan />
           </button>
+          {preview && (
+            <button
+              className="jump-zoom"
+              aria-label={z >= 8 ? '查看原始大小' : '放大到 8 倍'}
+              title={z >= 8 ? '一格显示成一个点' : '看清每一格像素'}
+              onClick={() => zoomTo(z >= 8 ? 1 : 8)}
+            >
+              {z >= 8 ? '原始大小' : '看 8×'}
+            </button>
+          )}
         </div>
       </div>
       {draft.asking && (

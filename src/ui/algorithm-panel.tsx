@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, type PointerEvent, type RefObject } from 'react'
-import { ArrowLeftRight, Brush, Eraser, Minus, Play, Plus, Trash2 } from 'lucide-react'
+import { ArrowUpDown, Brush, Eraser, Eye, Minus, Play, Plus, Trash2 } from 'lucide-react'
 import type { Library } from '../library'
 import type { Issue } from '../algorithm'
 import type { LibraryProps } from './my-nodes'
@@ -15,9 +15,11 @@ type Props = LibraryProps & {
 export function AlgorithmPanel({ ws, intent, labels, entry, busy, perform, saved, addNode }: Props) {
   const sources = ws.nodes.filter((n) => ws.views[n.id]?.image && ws.views[n.id]?.state === 'ready')
   const name = (id: string) => {
-    const node = sources.find((n) => n.id === id)
+    const node = sources.find((n) => n.id === id),
+      view = ws.views[id]
     if (!node) return ''
-    return kinds[node.kind].label + ' · ' + (labels.get(id)?.title || ws.views[id]?.name || id)
+    const title = labels.get(id)?.title || view.name || id
+    return kinds[node.kind].label + ' · ' + title + '（' + view.width + ' × ' + view.height + '）'
   }
   const [inputs, feed] = useState(() =>
     entry.inputs.map((_, i) => sources.find((n) => n.id === intent.ids[i])?.id ?? ''),
@@ -34,6 +36,17 @@ export function AlgorithmPanel({ ws, intent, labels, entry, busy, perform, saved
     b = ws.views[inputs[1]]
   const mismatch = entry.mask && b && a && (a.width !== b.width || a.height !== b.height)
   const ready = inputs.every((id) => sources.some((n) => n.id === id)) && !mismatch
+  // Says what is still missing next to the button that waits for it.
+  const [painted, paint] = useState(false)
+  const missing = mismatch
+    ? '两张图尺寸不同'
+    : !ready
+      ? '先选好图片'
+      : entry.mask && !painted
+        ? '先在图上涂出区域'
+        : !consent
+          ? '先打开左边的开关'
+          : ''
   const run = () =>
     perform(async () => {
       const w = await saved()
@@ -79,6 +92,7 @@ export function AlgorithmPanel({ ws, intent, labels, entry, busy, perform, saved
                 candidate={b?.image}
                 w={a.width!}
                 h={a.height!}
+                painted={paint}
               />
             ) : (
               <Picture of={a.image} alt="输入图片" />
@@ -114,15 +128,16 @@ export function AlgorithmPanel({ ws, intent, labels, entry, busy, perform, saved
             ))}
             {inputs.length === 2 && (
               <button
-                className="icon"
+                className="swap"
                 aria-label="交换两张输入图"
-                title="交换两张输入图"
+                title="把两张图对调"
                 onClick={() => {
                   feed([...inputs].reverse())
                   report(undefined)
                 }}
               >
-                <ArrowLeftRight />
+                <ArrowUpDown />
+                对调
               </button>
             )}
           </div>
@@ -200,7 +215,8 @@ export function AlgorithmPanel({ ws, intent, labels, entry, busy, perform, saved
             </small>
           </span>
         </label>
-        <button className="primary" onClick={run} disabled={busy || !consent || !ready}>
+        {missing && !busy && <em>{missing}</em>}
+        <button className="primary" onClick={run} disabled={busy || !!missing}>
           <Play />
           {busy ? '运行中' : entry.result === 'spots' ? '开始检查' : '生成独立图片'}
         </button>
@@ -250,12 +266,14 @@ function MaskEditor({
   candidate,
   w,
   h,
+  painted,
 }: {
   canvas: RefObject<HTMLCanvasElement | null>
   image: string
   candidate?: string
   w: number
   h: number
+  painted: (any: boolean) => void
 }) {
   const [size, brush] = useState(15),
     [erase, rub] = useState(false),
@@ -264,6 +282,8 @@ function MaskEditor({
   const viewport = useRef<HTMLDivElement>(null)
   const last = useRef<{ x: number; y: number } | undefined>(undefined)
   const [fit, resize] = useState(1)
+  // Another picture starts with an empty selection.
+  useEffect(() => painted(false), [])
   useEffect(() => {
     const el = viewport.current!
     const observer = new ResizeObserver(() =>
@@ -296,6 +316,7 @@ function MaskEditor({
       }
     }
     last.current = { x, y }
+    if (!erase) painted(true)
   }
   const zoomTo = (next: number) => {
     const el = viewport.current!
@@ -324,6 +345,11 @@ function MaskEditor({
               paint(e)
             }}
             onPointerMove={paint}
+            onPointerUp={(e) => {
+              if (!erase) return
+              const { data } = e.currentTarget.getContext('2d')!.getImageData(0, 0, w, h)
+              painted(data.some((v, i) => i % 4 === 3 && v > 0))
+            }}
           />
         </div>
       </div>
@@ -342,17 +368,21 @@ function MaskEditor({
           value={size}
           onChange={(e) => brush(+e.target.value)}
         />
-        <small>{size}px</small>
+        <small>{size} 格</small>
         <button
           title="清空选区"
           aria-label="清空选区"
-          onClick={() => canvas.current?.getContext('2d')?.clearRect(0, 0, w, h)}
+          onClick={() => {
+            canvas.current?.getContext('2d')?.clearRect(0, 0, w, h)
+            painted(false)
+          }}
         >
           <Trash2 />
         </button>
         {candidate && (
-          <button aria-pressed={peek} onClick={() => show(!peek)}>
-            候选图
+          <button title="在底图和候选图之间切换" aria-pressed={peek} onClick={() => show(!peek)}>
+            <Eye />
+            看候选图
           </button>
         )}
         <button aria-label="缩小选区视图" disabled={zoom <= 1} onClick={() => zoomTo(zoom / 2)}>

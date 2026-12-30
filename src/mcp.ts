@@ -146,7 +146,7 @@ const tools: Tool[] = [
   ),
   tool(
     'export_png',
-    'Write a PNG for the given revision. Pass node for a specific image, tidy or pixelize result. Tidy and pixelize also write a JSON report.',
+    'Write a PNG for the given revision. Pass node for a specific image, tidy, pixelize or model result. Tidy and pixelize also write a JSON report.',
     { ...id, directory, node: string },
     ['session', 'revision', 'directory'],
     true,

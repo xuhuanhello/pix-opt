@@ -123,18 +123,18 @@ export function LeaveDialog({
       }}
     >
       <Save />
-      <h2 id="leave-title">有未保存的改动，是否保存？</h2>
-      <p>选择“否”将放弃上次保存后的笔触。</p>
+      <h2 id="leave-title">要保存这些笔触吗？</h2>
+      <p>不保存会丢掉上次保存之后画的内容。</p>
       <div>
         <button disabled={busy} onClick={cancel}>
-          取消
+          继续编辑
         </button>
         <span className="spacer" />
         <button className="danger" disabled={busy} onClick={discard}>
-          否
+          不保存
         </button>
         <button className="primary" disabled={busy} onClick={save}>
-          {busy ? '保存中…' : '是'}
+          {busy ? '保存中' : '保存'}
         </button>
       </div>
     </dialog>

@@ -6,7 +6,8 @@ async function load(path) {
   const { code } = await transform(await readFile(path, 'utf8'), { loader: 'ts', format: 'esm' })
   return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
 }
-const { stepZoom, splitPercent, anchoredZoom, gridState } = await load('src/ui/viewport.ts')
+const { stepZoom, splitPercent, anchoredZoom, gridState, typeScale, wirePath, routeWire } =
+  await load('src/ui/viewport.ts')
 const { nodeLabels } = await load('src/ui/labels.ts')
 const { resolveEndpoint, modelListUrl } = await load('src/protocol.ts')
 test('comparison and editor identify branches of the same input by preset and node order', () => {
@@ -35,13 +36,46 @@ test('pixel grid is manual at 2× and automatic at 4× until explicitly toggled'
     const { available, visible, text } = gridState(z, enabled, peek)
     return [available, visible, text]
   }
-  assert.deepEqual(button(1), [true, false, '网格 2×'])
+  assert.deepEqual(button(1), [true, false, '显示网格'])
   assert.deepEqual(button(2), [true, false, '网格关'])
   assert.deepEqual(button(2, true), [true, true, '网格开'])
   assert.deepEqual(button(4), [true, true, '网格开'])
   assert.deepEqual(button(6), [true, true, '网格开'])
   assert.deepEqual(button(6, false), [true, false, '网格关'])
   assert.deepEqual(button(12, true, true), [false, false, '已隐藏'])
+})
+test('canvas text scale is the rounded inverse zoom, limited to 0.8–1.7', () => {
+  assert.deepEqual([0.5, 0.9, 1, 1.1, 2].map(typeScale), [1.7, 1.11, 1, 0.91, 0.8])
+})
+test('an unobstructed wire keeps its direct path', () => {
+  const a = { x: 0, y: 100 },
+    b = { x: 900, y: 100 }
+  assert.equal(routeWire(a, b, []).path, wirePath(a, b))
+  assert.equal(routeWire(a, b, [{ x: 360, y: 240, w: 180, h: 200 }]).path, wirePath(a, b))
+})
+test('an obstructed wire detours 20 pixels left to right and keeps the original curve in reverse', () => {
+  const a = { x: 0, y: 100 },
+    b = { x: 900, y: 100 }
+  const cards = [
+    { x: 170, y: 60, w: 180, h: 200 },
+    { x: 560, y: 70, w: 200, h: 220 },
+  ]
+  const { path, middle } = routeWire(a, b, cards)
+  assert.notEqual(path, wirePath(a, b))
+  const above = Math.min(...cards.map((card) => card.y)) - 20
+  const below = Math.max(...cards.map((card) => card.y + card.h)) + 20
+  assert.ok(middle.y === above || middle.y === below, JSON.stringify({ middle, above, below }))
+  const segment = path.match(/(-?[\d.]+) (-?[\d.]+)\s+L (-?[\d.]+) (-?[\d.]+)/)
+  assert.ok(segment, path)
+  const [x1, y1, x2, y2] = segment.slice(1).map(Number)
+  assert.equal(middle.y, y1)
+  assert.equal(middle.y, y2)
+  assert.ok(middle.x >= Math.min(x1, x2) && middle.x <= Math.max(x1, x2), JSON.stringify(middle))
+  assert.ok(
+    cards.every(({ y, h }) => middle.y < y || middle.y > y + h),
+    JSON.stringify(middle),
+  )
+  assert.equal(routeWire(b, a, cards).path, wirePath(b, a))
 })
 test('zoom never enters auto-fit from minus or scroll and retains pointer anchor', () => {
   assert.deepEqual(

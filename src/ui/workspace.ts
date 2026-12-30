@@ -5,7 +5,7 @@ import type { Edit } from '../style'
 
 export type Change = (nodes: Node[]) => Node[]
 type Host = {
-  notify: (message: string) => void
+  notify: (message: string, bad?: boolean) => void
   /** The canvas was opened, or something outside this window moved the focus. */
   arrive: (active: string, first: boolean) => void
 }
@@ -51,7 +51,7 @@ export function useWorkspace(host: Host) {
       publish(w)
       calls.current.arrive(w.active, true)
     } catch (e: any) {
-      if (live.current) calls.current.notify(e.message)
+      if (live.current) calls.current.notify(e.message, true)
       else fail(e.message || '连接失败')
     }
   }
@@ -100,7 +100,7 @@ export function useWorkspace(host: Host) {
       }
     } catch (e: any) {
       queue.current = []
-      calls.current.notify(e.message || '操作失败')
+      calls.current.notify(e.message || '操作失败', true)
       sending.current = false
       await load()
     } finally {
@@ -150,16 +150,20 @@ export function useWorkspace(host: Host) {
     if (past.current.length > 60) past.current.shift()
     future.current = []
     adopt(next)
-    await saveFlow().catch((e) => calls.current.notify('笔触已应用，流程存盘失败。' + e.message))
+    await saveFlow().catch((e) => calls.current.notify('笔触已应用，流程存盘失败。' + e.message, true))
     return next.views[node].image!
   }
   const saving = useRef<Promise<void> | undefined>(undefined)
-  async function saveFlow() {
-    if (saving.current) return saving.current
+  /** Writes the flow to disk when it changed. A new title is written even when nothing else did. */
+  async function saveFlow(title?: string) {
+    if (saving.current) {
+      if (!title) return saving.current
+      await saving.current
+    }
     saving.current = (async () => {
       const w = await saved()
-      if (w.home || (!w.dirty && w.flow)) return
-      const result = await rpc({ op: 'flows', action: 'save', revision: w.revision })
+      if (w.home || (!title && !w.dirty && w.flow)) return
+      const result = await rpc({ op: 'flows', action: 'save', title, revision: w.revision })
       if (w.epoch === live.current?.epoch && result.tick >= live.current.tick)
         adopt({ flow: result.flow, dirty: result.dirty })
     })().finally(() => {
@@ -176,7 +180,7 @@ export function useWorkspace(host: Host) {
   useEffect(() => {
     if (ws?.home || !ws?.autosaveSeconds) return
     const timer = setInterval(() => {
-      if (live.current?.dirty) void saveFlow().catch((e) => calls.current.notify(e.message))
+      if (live.current?.dirty) void saveFlow().catch((e) => calls.current.notify(e.message, true))
     }, ws.autosaveSeconds * 1000)
     return () => clearInterval(timer)
   }, [ws?.epoch, ws?.autosaveSeconds, ws?.home])

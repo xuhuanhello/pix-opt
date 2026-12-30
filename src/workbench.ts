@@ -8,6 +8,7 @@ import {
   exportDir,
   fingerprint,
   input,
+  outputStem,
   run,
   save,
   savePreset,
@@ -155,13 +156,15 @@ export class Session {
   private comparedWith(id: string) {
     return this.nodes.findLast((n): n is Of<'compare'> => n.kind === 'compare' && n.b === id && !!n.a)
   }
+  /** The picture a result started from, and the service that drew it last. */
   private origin(id: string) {
-    const root = rootOf(this.nodes, id),
-      asset = root && this.assets.get(root.asset)
-    const model = chain(this.nodes, id).findLast((n) => isGenerator(n) && (n.kind === 'model' || n.provider))
-    return (
-      asset && { asset, provider: model && isGenerator(model) ? this.drawingOf(model)?.provider : undefined }
+    const drawings = ordered(chain(this.nodes, id)).flatMap((n) =>
+      n.kind === 'model' || (n.kind === 'pixelize' && n.provider) ? (this.drawingOf(n) ?? []) : [],
     )
+    // Drawings outlive the picture they were made from, so the first one stands in for it.
+    const key = rootOf(this.nodes, id)?.asset ?? drawings[0]?.asset,
+      asset = key && this.assets.get(key)
+    return asset ? { asset, provider: drawings.at(-1)?.provider } : undefined
   }
   private drawingOf(node: Of<'model' | 'pixelize'>) {
     const all = this.drawn.get(node.id) ?? []
@@ -462,6 +465,16 @@ export class Session {
       const asset = this.assets.get(node.asset)!
       return {
         path: await unique(dir, safeStem(asset.name), '.png', encode(decode(asset.bytes))),
+        report: undefined,
+      }
+    }
+    if (node?.kind === 'model') {
+      const drawing = this.drawingOf(node),
+        from = this.origin(id)
+      if (!drawing || !from) throw Error('还没有生成图片')
+      const name = outputStem(from.asset.name, from.provider)
+      return {
+        path: await unique(dir, name, '.png', encode(decode(this.bytesOf(drawing.asset)))),
         report: undefined,
       }
     }

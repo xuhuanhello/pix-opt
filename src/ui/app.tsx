@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
+  Check,
+  CircleAlert,
   CircleHelp,
   Columns2,
   Copy,
@@ -19,7 +21,7 @@ import {
   Save,
   LayoutGrid,
   Library,
-  Settings2,
+  Settings,
   Trash2,
   Undo2,
   X,
@@ -52,7 +54,7 @@ import {
 } from '../graph'
 import { fileData, rpc, type Profile } from './bridge'
 import { Canvas, type CanvasApi, type Spot, type Wire } from './canvas'
-import { Background, Menu, type Item } from './controls'
+import { Background, Menu, NameDialog, keys, type Item } from './controls'
 import { PixelEditor } from './editor'
 import { kinds, type NodeActions } from './node'
 import { Composer, type Brief } from './composer'
@@ -63,7 +65,7 @@ import { sampleFile } from './sample'
 import ProviderSettings from './settings'
 import type { Inset, Point } from './viewport'
 import { useWorkspace } from './workspace'
-import { Home } from './home'
+import { Home, Steps } from './home'
 import { MyNodes, type LibraryIntent } from './my-nodes'
 
 const typing = (at: EventTarget | null) => at instanceof Element && !!at.closest('input,textarea,select')
@@ -72,7 +74,8 @@ type Popup = Point & ({ ids: string[]; more?: boolean } | { world: Point; from?:
 function Workbench() {
   const [selection, setSelection] = useState(new Set<string>()),
     [wire, setWire] = useState<Wire>()
-  const [toast, notify] = useState(''),
+  const [toast, setToast] = useState<{ text: string; bad: boolean }>(),
+    [naming, rename] = useState(false),
     [library, browse] = useState<LibraryIntent>(),
     [busy, setBusy] = useState(''),
     [popup, setPopup] = useState<Popup>(),
@@ -86,10 +89,11 @@ function Workbench() {
     [over, hover] = useState(false)
   const canvas = useRef<CanvasApi>(null),
     picker = useRef<HTMLInputElement>(null)
+  const notify = (text: string, bad = false) => setToast(text ? { text, bad } : undefined)
   // What the file dialog was opened for: a place on the canvas, a card to feed, or a picture to swap.
   const purpose = useRef<{ at?: Point; feed?: string; replace?: string }>({})
   // Cards that were just added get framed once they are on screen.
-  const frame = useRef<{ ids?: string[]; reveal?: string }>(undefined)
+  const frame = useRef<{ ids?: string[]; reveal?: string; beside?: string[] }>(undefined)
   const desk = useWorkspace({
     notify,
     arrive(active, first) {
@@ -97,6 +101,7 @@ function Workbench() {
         browse(undefined)
         edit(undefined)
         setPopup(undefined)
+        rename(false)
         fold(false)
       }
       setSelection(new Set(active ? [active] : []))
@@ -128,13 +133,13 @@ function Workbench() {
     return () => clearTimeout(t)
   }, [toast])
   const inset: Inset = narrow
-    ? { top: 112, left: 14, right: 14, bottom: panelOf && !folded ? Math.round(innerHeight * 0.42) + 74 : 74 }
+    ? { top: 120, left: 14, right: 14, bottom: panelOf && !folded ? Math.round(innerHeight * 0.42) + 74 : 74 }
     : { top: 120, left: 24, bottom: 82, right: panelOf && !folded ? 316 : 24 }
   useEffect(() => {
     const todo = frame.current
     if (!todo || !canvas.current || !nodes.length) return
     frame.current = undefined
-    if (todo.reveal) canvas.current.reveal(todo.reveal)
+    if (todo.reveal) canvas.current.reveal(todo.reveal, todo.beside)
     else canvas.current.fit(todo.ids)
   })
 
@@ -156,7 +161,7 @@ function Workbench() {
     try {
       await run()
     } catch (e: any) {
-      notify(e.message || '操作失败')
+      notify(e.message || '操作失败', true)
     } finally {
       setBusy('')
     }
@@ -174,7 +179,8 @@ function Workbench() {
     // Replaying on a changed canvas adds the same cards, keeping their ids and places.
     mutate((list) => (list === nodes ? made.nodes : [...list, ...fresh]))
     show(made.id)
-    if (fresh.length > 1) frame.current = { ids: [...fresh.map((n) => n.id), ...parents(fresh[0])] }
+    // Keep what the new card is fed by on screen, so it is clear where the card came from.
+    frame.current = { reveal: made.id, beside: fresh.flatMap((n) => [n.id, ...parents(n)]) }
   }
 
   const choose = (why: typeof purpose.current = {}) => {
@@ -205,7 +211,7 @@ function Workbench() {
           errors.push(file.name + '：' + e.message)
         }
       }
-      if (errors.length) notify(errors.join('。'))
+      if (errors.length) notify(errors.join('。'), true)
       if (!assets.length) return
       const list = (await saved()).nodes,
         { replace, feed, at } = why
@@ -330,11 +336,12 @@ function Workbench() {
     mutate((all) => remove(all, ids))
     setSelection(new Set())
   }
+  /** Anything with a picture on its card can be written to a file. */
+  const exportable = (n: Node) => hasOutput(n.kind) && !!views[n.id]?.image
   function save(list: Node[]) {
     void task('导出中', async () => {
       const { revision, output } = await saved()
-      const ids = list.filter((n) => isResult(n) || n.kind === 'image').map((n) => n.id)
-      const { files } = await rpc({ op: 'save', revision, nodes: ids })
+      const { files } = await rpc({ op: 'save', revision, nodes: list.map((n) => n.id) })
       const bad = files.filter((f: any) => f.error),
         good = files.filter((f: any) => f.path)
       const done = good.length === 1 ? '已导出 ' + good[0].path : '已导出 ' + good.length + ' 张到 ' + output
@@ -342,13 +349,14 @@ function Workbench() {
         [good.length ? done : '', bad.length ? '失败 ' + bad.length + ' 张：' + bad[0].error : '']
           .filter(Boolean)
           .join('。'),
+        bad.length > 0,
       )
     })
   }
   function actions(list: Node[]): { main: Item[]; more: Item[] } {
     const mine: Item = {
       id: 'mine',
-      label: '我的节点',
+      label: '接我的节点',
       icon: Library,
       run: () => browse({ ids: list.map((n) => n.id) }),
     }
@@ -356,13 +364,21 @@ function Workbench() {
       id: 'saveTemplate',
       label: '存为我的节点',
       icon: Save,
+      split: true,
       run: () => browse({ ids: [], save: list[0].id }),
     }
-    const trash: Item = { id: 'delete', label: '删除', icon: Trash2, danger: true, run: () => drop(list) }
+    const trash: Item = {
+      id: 'delete',
+      label: '删除',
+      icon: Trash2,
+      danger: true,
+      split: true,
+      run: () => drop(list),
+    }
     const copy: Item = { id: 'copy', label: '复制一份', icon: Copy, run: () => duplicate(list) }
     const [node] = list
     if (list.length > 1) {
-      const tidy = list.filter(isResult),
+      const ready = list.filter(exportable),
         pair = list.filter((n) => hasOutput(n.kind)).sort((a, b) => a.x - b.x)
       return {
         main: [
@@ -376,8 +392,15 @@ function Workbench() {
                 },
               ]
             : []),
-          ...(tidy.length
-            ? [{ id: 'export', label: '导出 ' + tidy.length + ' 张', icon: Download, run: () => save(tidy) }]
+          ...(ready.length
+            ? [
+                {
+                  id: 'export',
+                  label: '导出 ' + ready.length + ' 张',
+                  icon: Download,
+                  run: () => save(ready),
+                },
+              ]
             : []),
           trash,
         ],
@@ -427,12 +450,10 @@ function Workbench() {
           { id: 'export', label: '导出', icon: Download, disabled: !image, run: () => save([node]) },
         ],
         more: [
-          template,
-          mine,
           toPixels,
           {
             id: 'model',
-            label: '用模型重画',
+            label: '模型重画',
             icon: kinds.model.icon,
             disabled: !image,
             run: () => redraw(node.id),
@@ -449,6 +470,8 @@ function Workbench() {
                 return { nodes: made.nodes, id: made.model }
               }),
           },
+          mine,
+          template,
           ...(others
             ? [
                 {
@@ -471,9 +494,7 @@ function Workbench() {
         next = nodes.find((n) => n.kind === 'tidy' && n.input === node.id)
       return {
         main: [
-          node.kind === 'model'
-            ? toPixels
-            : { id: 'export', label: '导出', icon: Download, disabled: !image, run: () => save([node]) },
+          ...(node.kind === 'model' ? [toPixels] : []),
           ...(next
             ? []
             : [
@@ -491,24 +512,26 @@ function Workbench() {
             disabled: !root || !image,
             run: () => compare(root!.id, node.id),
           },
-          trash,
+          { id: 'export', label: '导出', icon: Download, disabled: !image, run: () => save([node]) },
         ],
         more: [
-          template,
           mine,
+          template,
+          copy,
           {
             id: 'discard',
             label: '删掉这张结果',
             icon: X,
             disabled: !views[node.id]?.current,
             danger: true,
+            split: true,
             run: () =>
               void task('删除结果', async () => {
                 const { revision } = await saved()
                 await rpc({ op: 'discard', revision, node: node.id, asset: views[node.id].current })
               }),
           },
-          copy,
+          { ...trash, split: false },
         ],
       }
     }
@@ -586,7 +609,9 @@ function Workbench() {
   function menuItems(p: Popup) {
     if (!('ids' in p)) return creations(p.world, p.from)
     const { main, more } = actions(nodes.filter((n) => p.ids.includes(n.id)))
-    return p.more ? more : [...main.filter((a) => !a.danger), ...more, ...main.filter((a) => a.danger)]
+    if (p.more) return more
+    const rest = more.map((a, i) => (i ? a : { ...a, split: true }))
+    return [...main.filter((a) => !a.danger), ...rest, ...main.filter((a) => a.danger)]
   }
   /** A dock button continues from the selected card when it can. */
   function dock(kind: Kind) {
@@ -645,7 +670,7 @@ function Workbench() {
         fn()
       }
       if ((e.target as Element)?.closest?.('.composer')) return
-      if (command && k === 's') run(() => void desk.saveFlow().catch((e) => notify(e.message)))
+      if (command && k === 's') run(() => void desk.saveFlow().catch((e) => notify(e.message, true)))
       else if (command && k === 'z') run(() => (e.shiftKey ? desk.redo() : desk.undo()))
       else if (command && k === 'y') run(desk.redo)
       else if (command && k === 'a') run(() => select(new Set(nodes.map((n) => n.id))))
@@ -695,10 +720,16 @@ function Workbench() {
     mutate((all) => all.map((n) => (n.id === id && n.kind === 'tidy' ? edit(n) : n)), label)
   const brief = (id: string, patch: Brief, label?: string) =>
     mutate((all) => all.map((n) => (n.id === id && isGenerator(n) ? { ...n, ...patch } : n)), label)
-  const results = nodes.filter((n) => isResult(n) && views[n.id]?.state === 'ready' && views[n.id]?.image),
-    marked = chosen.filter((n) => results.includes(n) || n.kind === 'image')
+  // A drawing that was already tidied or pixelized is a step on the way, so only choosing it exports it.
+  const refined = (id: string) => nodes.some((n) => isResult(n) && n.input === id && exportable(n))
+  const results = nodes.filter(
+      (n) => n.kind !== 'image' && exportable(n) && !(n.kind === 'model' && refined(n.id)),
+    ),
+    marked = chosen.filter(exportable)
   const exporting = marked.length ? marked : results
   const { main, more } = actions(chosen)
+  const flowTitle = ws.flow?.title || views[ws.active]?.name || '未命名流程'
+  const from = only && hasOutput(only.kind)
   const working = nodes.filter((n) => views[n.id]?.state === 'busy' && n.kind === 'tidy').length
   const stage = ws.home ? (
     <Home
@@ -814,43 +845,62 @@ function Workbench() {
           onClick={() => void task('返回我的流程', () => desk.changeFlow('home'))}
         >
           <LayoutGrid />
-          <strong>我的流程</strong>
+          <span>我的流程</span>
         </button>
-        <span className="flow-label" title={ws.flow?.title}>
-          {ws.flow?.title || ws.views[ws.active]?.name || '未命名流程'}
-        </span>
+        <i aria-hidden="true">/</i>
         <button
-          className={'icon' + (ws.dirty ? ' changed' : '')}
-          aria-label="保存流程"
-          title={ws.dirty ? '保存流程 · Ctrl S' : '已保存'}
-          disabled={!ws.dirty}
-          onClick={() => void task('保存流程', desk.saveFlow)}
+          className="flow-label"
+          title={flowTitle + '，点击改名'}
+          aria-label="修改流程名称"
+          onClick={() => rename(true)}
         >
-          <Save />
+          <span>{flowTitle}</span>
+        </button>
+        <button
+          className="save-flow"
+          aria-label="保存流程"
+          title={ws.dirty ? '保存流程 · ' + keys('s') : '改动都已保存'}
+          disabled={!ws.dirty}
+          onClick={() => void task('保存流程', () => desk.saveFlow())}
+        >
+          {ws.dirty ? <Save /> : <Check />}
+          <span>{ws.dirty ? '保存' : '已保存'}</span>
         </button>
         <em />
-        <button className="icon" title="撤销" aria-label="撤销" disabled={!desk.canUndo} onClick={desk.undo}>
+        <button
+          className="icon"
+          title={'撤销 · ' + keys('z')}
+          aria-label="撤销"
+          disabled={!desk.canUndo}
+          onClick={desk.undo}
+        >
           <Undo2 />
         </button>
-        <button className="icon" title="重做" aria-label="重做" disabled={!desk.canRedo} onClick={desk.redo}>
+        <button
+          className="icon"
+          title={'重做 · ' + keys('shift z')}
+          aria-label="重做"
+          disabled={!desk.canRedo}
+          onClick={desk.redo}
+        >
           <Redo2 />
         </button>
       </div>
       <div className="bar top-right">
         <button title="设置" aria-label="设置" onClick={() => showServices('general')}>
-          <Settings2 />
+          <Settings />
           <span>设置</span>
         </button>
         <button
           className="primary"
           disabled={!!busy || !exporting.length}
-          title={(marked.some((n) => n.kind === 'image') ? '保存 PNG 到 ' : '保存 PNG 和报告到 ') + ws.output}
+          title={(exporting.every(isResult) ? '保存 PNG 和报告到 ' : '保存 PNG 到 ') + ws.output}
           onClick={() => save(exporting)}
         >
           <Download />
           {marked.length
             ? '导出选中' + (marked.length > 1 ? ' ' + marked.length + ' 张' : '')
-            : results.length > 1
+            : results.length
               ? '导出全部 ' + results.length + ' 张'
               : '导出'}
         </button>
@@ -862,17 +912,7 @@ function Workbench() {
             <strong>拖入图片，或点这里选择</strong>
             <span>PNG / JPEG，可以一次选多张，也可以直接粘贴</span>
           </button>
-          <ol>
-            <li>
-              <b>1</b>导入后自动整理成像素图
-            </li>
-            <li>
-              <b>2</b>选配色，预览整理前后
-            </li>
-            <li>
-              <b>3</b>满意了点右上角导出
-            </li>
-          </ol>
+          <Steps />
           <button className="text" onClick={example} disabled={!!busy}>
             没有图？用示例试试
           </button>
@@ -902,18 +942,21 @@ function Workbench() {
         </Panel>
       )}
       <nav className="bar dock" aria-label="添加节点">
+        <span className="dock-title" title={from ? '新节点会接在选中的节点后面' : '新节点会放在画布中间'}>
+          {from ? '接着做' : '添加'}
+        </span>
         {(Object.keys(kinds) as Kind[]).map((kind) => {
           const { label, icon: Icon, hint } = kinds[kind]
           return (
-            <button key={kind} title={hint} onClick={() => dock(kind)} disabled={!!busy}>
+            <button key={kind} title={hint} aria-label={label} onClick={() => dock(kind)} disabled={!!busy}>
               {kind === 'image' ? <ImagePlus /> : <Icon />}
-              {label}
+              <span>{label}</span>
             </button>
           )
         })}
         <button
           aria-label="我的节点"
-          title="我的节点"
+          title="团队模板和 Python 算法节点"
           onClick={() => browse({ ids: chosen.flatMap((n) => (n.kind === 'compare' ? [n.a, n.b] : [n.id])) })}
         >
           <Library />
@@ -1028,10 +1071,24 @@ function Workbench() {
       )}
       {popup && <Menu {...popup} items={menuItems(popup)} close={() => setPopup(undefined)} />}
       {help && <Help close={() => showHelp(false)} />}
+      {naming && (
+        <NameDialog
+          title="修改流程名称"
+          value={flowTitle}
+          confirm="确定"
+          busy={!!busy}
+          submit={(name) => {
+            rename(false)
+            void task('保存流程', () => desk.saveFlow(name))
+          }}
+          close={() => rename(false)}
+        />
+      )}
       {over && <div className="drop">松开以导入图片</div>}
       {toast && (
-        <div role="status" className="toast">
-          {toast}
+        <div role="status" className={toast.bad ? 'toast bad' : 'toast'}>
+          {toast.bad ? <CircleAlert /> : <Check />}
+          <span>{toast.text}</span>
           <button className="icon" aria-label="关闭提示" onClick={() => notify('')}>
             <X />
           </button>
@@ -1040,22 +1097,20 @@ function Workbench() {
     </main>
   )
 }
-const mac = /Mac/.test(navigator.platform),
-  mod = mac ? '⌘ ' : 'Ctrl '
 const shortcuts = [
   ['移动画布', '拖空白处，或按住空格拖'],
-  ['缩放', mac ? '滚轮，或触控板双指捏合' : '滚轮'],
+  ['缩放', '滚轮，或触控板双指捏合'],
   ['接下一步', '从节点右边的圆点拖出来，松在空白处可选'],
   ['断开连线', '点连线，再点中间的叉'],
   ['添加节点', '双击空白处'],
   ['查看详情', '双击图片或结果'],
   ['放大对比', '双击对比图，拖画面平移，拖分隔线对比'],
   ['修像素', '选中整理节点后按 Enter'],
-  ['保存笔触', 'Ctrl / ⌘ + S'],
+  ['保存流程或笔触', keys('s')],
   ['多选', '按住 Shift 点选或框选'],
   ['看选中的或全部', 'F'],
-  ['撤销 / 重做', mod + 'Z / ' + mod + 'Shift Z'],
-  ['复制 / 删除节点', mod + 'D / Delete'],
+  ['撤销 / 重做', keys('z') + '　' + keys('shift z')],
+  ['复制 / 删除节点', keys('d') + '　Delete'],
 ]
 function Help({ close }: { close: () => void }) {
   const box = useRef<HTMLDialogElement>(null)

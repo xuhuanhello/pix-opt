@@ -107,7 +107,9 @@ export const NodeCard = memo(function NodeCard(props: Props) {
                 <p>
                   {view!.message}
                   {!linkOf(node, 'input') && <small>从图片右边的圆点拖线到这里</small>}
-                  {!selected && view?.drawn && linkOf(node, 'input') && <small>选中后在下方生成</small>}
+                  {view?.drawn && linkOf(node, 'input') && (
+                    <small>{selected ? '在下方填好提示词，点箭头生成' : '选中后在下方生成'}</small>
+                  )}
                 </p>
                 {!linkOf(node, 'input') && (
                   <button data-live onClick={() => act.load(node.id)}>

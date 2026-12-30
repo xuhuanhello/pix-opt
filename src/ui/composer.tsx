@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { ArrowUp, ChevronDown, LoaderCircle, Plus, Settings2, SlidersHorizontal } from 'lucide-react'
+import { ArrowUp, LoaderCircle, Plus, Settings, SlidersHorizontal } from 'lucide-react'
 import { MAX_DRAWN, type GeneratorNode, type Of, type View } from '../graph'
 import { endpoints, imageControls, isLocal, localTools } from '../protocol'
 import type { Profile } from './bridge'
-import { NumberField } from './controls'
+import { NumberField, keys } from './controls'
 import { Picture } from './pictures'
 
 export type Brief = Partial<Pick<Of<'pixelize'>, 'prompt' | 'provider' | 'params' | 'settings' | 'pick'>>
@@ -52,10 +52,20 @@ export function Composer({ node, view, source, profiles, warning, change, settin
   const count = node.params?.count || 1
   const size =
     node.params?.size || (profile?.type === 'gemini-api-cli' && model === 'gemini-nano-banana-3' ? '1K' : '')
-  const detail = [sizes.length && (size || '自动'), aspects.length && node.params?.aspect, count + ' 张']
+  const detail = [sizes.length && (size || '自动尺寸'), aspects.length && node.params?.aspect, count + ' 张']
     .filter(Boolean)
     .join(' · ')
   const working = sending || view?.working
+  // Presets keep the shape of the source. Typing a size still allows any canvas.
+  const shape =
+    source?.width && source.height ? [source.width, source.height] : pixel && [pixel.width, pixel.height]
+  const presets =
+    shape &&
+    [32, 64, 128].map((edge) => {
+      const [width, height] = shape.map((v) => Math.max(1, Math.round((v * edge) / Math.max(...shape))))
+      return { edge, width, height }
+    })
+  const onThisMachine = /^https?:\/\/(localhost|127\.|\[::1\])/.test(profile?.endpoint ?? '')
   const blocked = !profile
     ? '请添加模型服务'
     : !profile.ready
@@ -140,14 +150,14 @@ export function Composer({ node, view, source, profiles, warning, change, settin
       </div>
       {pixel && (
         <div className="output-spec">
-          成图
+          <span>成图</span>
           <NumberField
             title="成图宽度"
             value={pixel.width}
             min={1}
             max={2048}
             change={(width) => change({ settings: { ...pixel, width } })}
-          />{' '}
+          />
           ×
           <NumberField
             title="成图高度"
@@ -155,9 +165,23 @@ export function Composer({ node, view, source, profiles, warning, change, settin
             min={1}
             max={2048}
             change={(height) => change({ settings: { ...pixel, height } })}
-          />{' '}
+          />
           px
-          <span>限色</span>
+          {presets && (
+            <div className="modes" role="group" aria-label="成图长边">
+              {presets.map(({ edge, width, height }) => (
+                <button
+                  key={edge}
+                  title={'长边 ' + edge + ' 格，' + width + ' × ' + height}
+                  aria-pressed={pixel.width === width && pixel.height === height}
+                  onClick={() => change({ settings: { ...pixel, width, height } })}
+                >
+                  {edge}
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="limit">最多颜色</span>
           <NumberField
             title="颜色上限"
             min={2}
@@ -228,8 +252,15 @@ export function Composer({ node, view, source, profiles, warning, change, settin
       {confirm && !blocked && profile ? (
         <div className="send-confirm">
           <p>
-            将参考图和提示词发给 {local ? local.title : profile.endpoint} · {model || profile.name}，共{' '}
-            {count} 次，可能收费。{size && ' ' + size} {node.params?.aspect}
+            <b>发送参考图和提示词给「{model || profile.name}」？</b>
+            {[
+              local ? local.title : profile.endpoint,
+              size,
+              node.params?.aspect,
+              '共 ' + count + ' 次' + (onThisMachine ? '' : '，可能收费'),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
           <button onClick={() => ask(false)}>取消</button>
           <button
@@ -246,7 +277,7 @@ export function Composer({ node, view, source, profiles, warning, change, settin
       ) : (
         <div className="compose-tools">
           <button className="icon" aria-label="管理模型服务" title="管理模型服务" onClick={settings}>
-            <Settings2 />
+            <Settings />
           </button>
           <label
             className="model-picker"
@@ -279,7 +310,6 @@ export function Composer({ node, view, source, profiles, warning, change, settin
               ))}
               <option value="add">＋ 添加模型服务</option>
             </select>
-            <ChevronDown />
           </label>
           {offline ? (
             <span className="live-result">{view?.state === 'busy' ? '转换中' : '本地实时预览'}</span>
@@ -300,7 +330,7 @@ export function Composer({ node, view, source, profiles, warning, change, settin
               <button
                 className="primary send"
                 aria-label={action}
-                title={blocked || action + ' · Ctrl Enter'}
+                title={blocked || action + ' · ' + keys('enter')}
                 disabled={!!working || !!blocked}
                 onClick={() => {
                   show(false)

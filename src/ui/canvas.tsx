@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent,
   type ReactNode,
   type Ref,
@@ -20,6 +21,8 @@ import {
   nudgeTo,
   overlaps,
   portAt,
+  routeWire,
+  typeScale,
   wirePath,
   zoomAround,
   type Box,
@@ -32,7 +35,8 @@ export type Wire = { to: string; port: Port }
 export type Spot = { screen: Point; world: Point; node?: string; from?: string }
 export type CanvasApi = {
   fit: (ids?: string[]) => void
-  reveal: (id: string) => void
+  /** Brings a card into view, together with the cards beside it when they fit at a readable size. */
+  reveal: (id: string, beside?: string[]) => void
   zoom: (factor: number) => void
   center: () => Point
   world: (x: number, y: number) => Point
@@ -83,7 +87,7 @@ export function Canvas(props: Props) {
     [lasso, setLasso] = useState<Box>(),
     [pull, setPull] = useState<Pull>()
   const gesture = useRef<Gesture>(undefined),
-    tap = useRef({ id: '', at: 0 })
+    tap = useRef({ id: '', at: 0, x: 0, y: 0 })
   const now = useRef({ cam, size, props, space })
   now.current = { cam, size, props, space }
 
@@ -106,14 +110,25 @@ export function Canvas(props: Props) {
     now.current.props.nodes
       .filter((n) => !ids || ids.includes(n.id))
       .map((n) => boxOf(n, now.current.props.views[n.id]))
+  // The form under a generator covers canvas too.
+  const room = (): Inset => {
+    const { inset } = now.current.props,
+      form = composer.current
+    return form ? { ...inset, bottom: inset.bottom + form.offsetHeight + 14 } : inset
+  }
   useImperativeHandle(props.api, () => ({
     fit(ids) {
       const all = boxesOf(ids)
-      if (all.length) fly(fitTo(bounds(all), area(), now.current.props.inset))
+      if (all.length) fly(fitTo(bounds(all), area(), room(), ids ? 1.5 : 1.25))
     },
-    reveal(id) {
-      const [box] = boxesOf([id])
-      if (box) fly(nudgeTo(now.current.cam, box, area(), now.current.props.inset))
+    reveal(id, beside = []) {
+      const { cam } = now.current,
+        [box] = boxesOf([id])
+      if (!box) return
+      const group = bounds([box, ...boxesOf(beside)]),
+        fitted = fitTo(group, area(), room(), cam.k)
+      if (fitted.k === cam.k) fly(nudgeTo(cam, group, area(), room()))
+      else fly(beside.length && fitted.k >= 0.5 ? fitted : nudgeTo(cam, box, area(), room()))
     },
     zoom(factor) {
       const { cam, size } = now.current
@@ -175,12 +190,19 @@ export function Canvas(props: Props) {
       holdSpace(true)
     }
     const blur = () => holdSpace(false)
+    // A press on a button or a dialog in between means the next tap on the card starts over.
+    const elsewhere = (e: globalThis.PointerEvent) => {
+      const at = e.target as Element
+      if (!node.contains(at) || at.closest('[data-ui]')) tap.current.id = ''
+    }
+    document.addEventListener('pointerdown', elsewhere, true)
     node.addEventListener('wheel', wheel, { passive: false })
     addEventListener('keydown', key)
     addEventListener('keyup', key)
     addEventListener('blur', blur)
     return () => {
       ro.disconnect()
+      document.removeEventListener('pointerdown', elsewhere, true)
       node.removeEventListener('wheel', wheel)
       removeEventListener('keydown', key)
       removeEventListener('keyup', key)
@@ -279,9 +301,10 @@ export function Canvas(props: Props) {
       screen = { x: e.clientX, y: e.clientY }
     const twice = (id: string) => {
       const last = tap.current
-      tap.current = { id, at: e.timeStamp }
-      if (last.id !== id || e.timeStamp - last.at > 360) return false
-      tap.current = { id: '', at: 0 }
+      tap.current = { id, at: e.timeStamp, ...at }
+      if (last.id !== id || e.timeStamp - last.at > 360 || Math.hypot(at.x - last.x, at.y - last.y) > 12)
+        return false
+      tap.current.id = ''
       return true
     }
     if (g.kind === 'pan' && g.blank && !g.moved) {
@@ -333,11 +356,14 @@ export function Canvas(props: Props) {
       return boxes.has(from) ? [{ key: n.id + port, from, to: n.id, port }] : []
     }),
   )
+  const route = (w: (typeof wires)[number]) =>
+    routeWire(
+      portAt(boxes.get(w.from)!, 'out'),
+      portAt(boxes.get(w.to)!, w.port),
+      placed.filter((n) => n.id !== w.from && n.id !== w.to).map((n) => boxes.get(n.id)!),
+    )
   const chosen = wire && wires.find((w) => w.to === wire.to && w.port === wire.port)
-  const middle = chosen && {
-    a: portAt(boxes.get(chosen.from)!, 'out'),
-    b: portAt(boxes.get(chosen.to)!, chosen.port),
-  }
+  const middle = chosen && route(chosen).middle
   const dragging = !!(shift || stretch || pull || lasso)
   const around = picked.length ? bounds(picked.map((n) => boxes.get(n.id)!)) : undefined
   const owner = props.composer && !dragging ? picked[0]?.id : undefined
@@ -361,6 +387,18 @@ export function Canvas(props: Props) {
         : nudgeTo(c, around, size, padding),
     )
   }, [owner, composerHeight, size.w, size.h, around?.h])
+  // A smaller window or a panel that opens must not leave the selected card underneath.
+  const seen = useRef(size)
+  useLayoutEffect(() => {
+    const resized = seen.current.w > 0 && seen.current !== size
+    seen.current = size
+    if (owner || !around || dragging || !size.w) return
+    const fits =
+      around.w * cam.k <= size.w - inset.left - inset.right &&
+      around.h * cam.k <= size.h - inset.top - inset.bottom
+    if (fits) setCam((c) => nudgeTo(c, around, size, inset))
+    else if (resized) setCam((c) => fitTo(around, size, inset, c.k))
+  }, [size, inset.right, inset.bottom])
   useLayoutEffect(() => {
     const node = bar.current
     if (!node || !around) return
@@ -369,6 +407,13 @@ export function Canvas(props: Props) {
     const middle = cam.x + (around.x + around.w / 2) * cam.k,
       top = cam.y + around.y * cam.k,
       bottom = cam.y + (around.y + around.h) * cam.k
+    // Clamped to the edge it would look like the toolbar of whichever card is there.
+    const away =
+      middle + (around.w / 2) * cam.k < 0 ||
+      middle - (around.w / 2) * cam.k > size.w - inset.right ||
+      bottom < 0 ||
+      top > size.h - inset.bottom
+    node.style.visibility = away ? 'hidden' : ''
     const right = Math.max(half + 8, size.w - inset.right - half - 8)
     node.style.left = Math.round(Math.max(half + 8, Math.min(right, middle)) - half) + 'px'
     // Above the card when it fits, otherwise below, and always inside the canvas.
@@ -419,12 +464,17 @@ export function Canvas(props: Props) {
     >
       <div
         className={'world' + (glide ? ' glide' : '')}
-        style={{ transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.k})` }}
+        style={
+          {
+            transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.k})`,
+            '--type': typeScale(cam.k),
+          } as CSSProperties
+        }
       >
         <svg className="wires">
           {wires.map((w) => {
             if (loose && loose.to === w.to && loose.port === w.port) return null
-            const path = wirePath(portAt(boxes.get(w.from)!, 'out'), portAt(boxes.get(w.to)!, w.port))
+            const { path } = route(w)
             const on = w === chosen || selection.has(w.from) || selection.has(w.to)
             return (
               <g key={w.key}>
@@ -490,8 +540,8 @@ export function Canvas(props: Props) {
             title="断开连线"
             aria-label="断开连线"
             style={{
-              left: (middle.a.x + middle.b.x) / 2,
-              top: (middle.a.y + middle.b.y) / 2,
+              left: middle.x,
+              top: middle.y,
               transform: `translate(-50%, -50%) scale(${1 / cam.k})`,
             }}
             onClick={() => props.unlink(wire!)}

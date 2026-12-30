@@ -19,6 +19,11 @@ const alternate = sprite(210)
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'))
 const update = (nodes, id, patch) => nodes.map((n) => (n.id === id ? { ...n, ...patch } : n))
 
+function rgba(bytes) {
+  const { width, height, data } = PNG.sync.read(bytes)
+  return { width, height, data }
+}
+
 // Windows keeps each child's working directory locked until the MCP/CLI process exits.
 // File-level teardown runs after the individual tests have closed all their clients.
 const scratch = await mkdtemp(join(tmpdir(), 'pix-canvas-'))
@@ -49,7 +54,7 @@ async function fixture(t, { reference = false } = {}) {
   const graph = (revision, nodes, active) => ({ op: 'graph', revision, nodes, active })
   const initial = await read()
   const [source, tidy] = initial.nodes
-  return { ...paths, invoke, session, raw, ui, read, graph, initial, source, tidy }
+  return { ...paths, call, invoke, session, raw, ui, read, graph, initial, source, tidy }
 }
 
 async function ready(canvas, id, current) {
@@ -61,7 +66,7 @@ async function ready(canvas, id, current) {
   return current.views[id]
 }
 
-async function provider(t, { root }, reply = sprite) {
+async function provider(t, { root }, reply = sprite, name = 'fixture') {
   let hits = 0
   const server = createServer(async (req, res) => {
     const chunks = []
@@ -82,7 +87,6 @@ async function provider(t, { root }, reply = sprite) {
     server.listen(0, '127.0.0.1', resolve)
   })
   const endpoint = `http://127.0.0.1:${server.address().port}/sdapi/v1/img2img`
-  const name = 'fixture'
   await writeFile(join(root, 'config.toml'), stringify({ providers: [{ name, type: 'a1111', endpoint }] }))
   return { endpoint, name, hits: () => hits }
 }
@@ -166,6 +170,9 @@ test('canvas can create, tune and export a pixelize node or prepare an unsent re
     directory: c.out,
   })
   assert.equal(PNG.sync.read(await readFile(result.path)).width, 56)
+  assert.equal(basename(result.path), 'sprite.pix.png')
+  assert.equal(basename(result.report), 'sprite.pix.json')
+  assert.equal((await readJson(result.report)).output.width, 56)
   const service = await provider(t, c)
   const waiting = await canvas(tuned.revision, [
     { op: 'brief', id: 'p', provider: service.name, prompt: '保留眼睛', params: { size: '1024x1536' } },
@@ -208,6 +215,7 @@ test('pixelize reuses the chosen raw drawing for local adjustments, export and r
   assert.deepEqual([final.current, final.width, final.height], [r.current, 42, 33])
   assert.equal(final.drawn.length, 2)
   const { files } = await c.ui({ op: 'save', revision: edited.revision, nodes: ['art'] })
+  assert.equal(basename(files[0].path), 'sprite.fixture.pix.png')
   assert.equal(PNG.sync.read(await readFile(files[0].path)).width, 42)
   const stored = await c.ui({ op: 'flows', action: 'save', revision: edited.revision })
   await c.ui({ op: 'flows', action: 'open', id: stored.flow.id, revision: stored.revision })
@@ -245,10 +253,18 @@ test('failed drawings stay visible after polling and a retry keeps the last usab
   assert.equal(retry.views[c.model.id].state, 'ready')
   assert.ok(!retry.views[c.model.id].message)
   assert.ok((await c.raw(c.request(retry.revision))).isError)
-  const previous = (await c.read()).views[c.model.id]
+  const state = await c.read()
+  const previous = state.views[c.model.id]
   assert.equal(previous.state, 'ready')
   assert.equal(previous.image, retry.views[c.model.id].image)
   assert.match(previous.message, /PNG/)
+  const exported = await c.invoke('export_png', {
+    session: c.session,
+    revision: state.revision,
+    node: c.model.id,
+    directory: c.out,
+  })
+  assert.deepEqual(rgba(await readFile(exported.path)), rgba(alternate))
 })
 
 test('each model node can retain up to five distinct drawings', async (t) => {
@@ -406,6 +422,160 @@ test('MCP tools read, edit and export the selected tidy', async (t) => {
   assert.equal((await readJson(preset.path)).width, 12)
   const exported = await c.invoke('export_png', args)
   assert.equal((await readJson(exported.report)).output.width, 12)
+})
+
+test('MCP exports the picked model drawing as a PNG without a report', async (t) => {
+  const c = await withModel(t)
+  const node = c.model.id
+  const first = await c.draw(c.wired.revision)
+  await c.draw(first.revision)
+  const newest = await c.read()
+  const pick = first.views[node].image
+  assert.notEqual(newest.views[node].image, pick)
+  const selected = await c.ui(c.graph(newest.revision, update(newest.nodes, node, { pick })))
+  assert.equal(selected.views[node].image, pick)
+  const displayed = await c.ui({ op: 'image', key: selected.views[node].image })
+  const exported = await c.invoke('export_png', {
+    session: c.session,
+    revision: selected.revision,
+    node,
+    directory: c.out,
+  })
+  assert.equal(basename(exported.path), 'sprite.fixture.png')
+  assert.equal(Object.hasOwn(exported, 'report'), false)
+  assert.deepEqual(await readdir(c.out), ['sprite.fixture.png'])
+  assert.deepEqual(rgba(await readFile(exported.path)), rgba(Buffer.from(displayed.data, 'base64')))
+})
+
+test('MCP refuses to export a model before it has a drawing', async (t) => {
+  const c = await withModel(t)
+  await mkdir(c.out)
+  const exported = await c.call('export_png', {
+    session: c.session,
+    revision: c.wired.revision,
+    node: c.model.id,
+    directory: c.out,
+  })
+  assert.equal(exported.isError, true)
+  assert.match(exported.content[0].text, /还没有生成图片/)
+  assert.deepEqual(await readdir(c.out), [])
+})
+
+test('MCP exports the retained model drawing after disconnecting its input', async (t) => {
+  const c = await withModel(t, () => alternate)
+  const node = c.model.id
+  const drawn = await c.draw(c.wired.revision)
+  const disconnected = await c.invoke('canvas', {
+    session: c.session,
+    revision: drawn.revision,
+    ops: [{ op: 'disconnect', to: node, port: 'input' }],
+  })
+  assert.equal((await c.read()).nodes.find((n) => n.id === node).input, '')
+  const exported = await c.invoke('export_png', {
+    session: c.session,
+    revision: disconnected.revision,
+    node,
+    directory: c.out,
+  })
+  assert.equal(basename(exported.path), 'fixture.png')
+  assert.deepEqual(rgba(await readFile(exported.path)), rgba(alternate))
+})
+
+async function assertRetainedExport(c, state, node) {
+  const view = await ready(c, node, state)
+  const displayed = await c.ui({ op: 'image', key: view.image })
+  const exported = await c.invoke('export_png', {
+    session: c.session,
+    revision: state.revision,
+    node,
+    directory: c.out,
+  })
+  assert.equal(basename(exported.path), 'fixture.pix.png')
+  assert.equal(basename(exported.report), 'fixture.pix.json')
+  assert.deepEqual(rgba(await readFile(exported.path)), rgba(Buffer.from(displayed.data, 'base64')))
+  const { source, provider } = await readJson(exported.report)
+  assert.deepEqual({ source, provider }, { source: c.service.name, provider: c.service.name })
+}
+
+test('MCP exports a service-backed pixelize result after losing its source', async (t) => {
+  for (const action of ['disconnect', 'remove']) {
+    await t.test(action, async (t) => {
+      const c = await withModel(t, () => alternate)
+      const pixel = {
+        kind: 'pixelize',
+        id: 'pixel',
+        input: c.source.id,
+        provider: c.service.name,
+        x: 650,
+        y: 0,
+        settings: { width: 14, height: 11 },
+      }
+      const wired = await c.ui(c.graph(c.wired.revision, [c.source, pixel]))
+      const drawn = await c.ui(c.request(wired.revision, true, pixel.id))
+      await ready(c, pixel.id, drawn)
+      const op =
+        action === 'disconnect'
+          ? { op: 'disconnect', to: pixel.id, port: 'input' }
+          : { op: 'remove', id: c.source.id }
+      await c.invoke('canvas', { session: c.session, revision: drawn.revision, ops: [op] })
+      const detached = await c.read()
+      assert.equal(detached.nodes.find((n) => n.id === pixel.id).input, '')
+      const sourcePresent = detached.nodes.some((n) => n.id === c.source.id)
+      assert.equal(sourcePresent, action === 'disconnect')
+      await assertRetainedExport(c, detached, pixel.id)
+    })
+  }
+})
+
+test('MCP exports a tidy fed by a retained model drawing after deleting the source', async (t) => {
+  const c = await withModel(t, () => alternate)
+  const tidy = { ...c.tidy, input: c.model.id }
+  const wired = await c.ui(c.graph(c.wired.revision, [c.source, c.model, tidy]))
+  const drawn = await c.draw(wired.revision)
+  await ready(c, tidy.id, drawn)
+  const detached = await c.ui(c.graph(drawn.revision, [c.model, tidy]))
+  await assertRetainedExport(c, detached, tidy.id)
+})
+
+test('MCP tidy exports name the nearest model service even when nodes are listed in reverse', async (t) => {
+  const c = await withModel(t)
+  const nearest = await provider(t, c, () => alternate, 'nearest')
+  await writeFile(
+    join(c.root, 'config.toml'),
+    stringify({
+      providers: [c.service, nearest].map(({ name, endpoint }) => ({ name, type: 'a1111', endpoint })),
+    }),
+  )
+  const second = { ...c.model, id: 'second-model', input: c.model.id, x: 974 }
+  const tidy = { ...c.tidy, input: second.id, x: 1298 }
+  const wired = await c.ui(c.graph(c.wired.revision, [c.source, tidy, second, c.model]))
+  const modelIds = (await c.read()).nodes.filter((n) => n.kind === 'model').map((n) => n.id)
+  assert.deepEqual(modelIds, [second.id, c.model.id])
+  const first = await c.draw(wired.revision)
+  const drawn = await c.ui({
+    ...c.request(first.revision, true, second.id),
+    provider: nearest.name,
+    endpoint: nearest.endpoint,
+  })
+  await ready(c, tidy.id, drawn)
+  const exported = await c.invoke('export_png', {
+    session: c.session,
+    revision: drawn.revision,
+    node: tidy.id,
+    directory: c.out,
+  })
+  assert.equal(basename(exported.path), 'sprite.nearest.pix.png')
+  assert.equal(basename(exported.report), 'sprite.nearest.pix.json')
+  assert.equal((await readJson(exported.report)).provider, nearest.name)
+})
+
+test('editor save returns a path for the image, tidy and model drawing together', async (t) => {
+  const c = await withModel(t)
+  const drawn = await c.draw(c.wired.revision)
+  const nodes = [c.source.id, c.tidy.id, c.model.id]
+  const { files } = await c.ui({ op: 'save', revision: drawn.revision, nodes })
+  assert.equal(files.length, nodes.length)
+  for (const id of nodes) assert.ok(files.find((f) => f.id === id)?.path, JSON.stringify(files))
 })
 
 test('MCP input appends a new picture pair and preserves the existing picture', async (t) => {
@@ -1064,6 +1234,64 @@ async function openPage(t, c) {
   return page
 }
 
+test('the model card toolbar exports one PNG once the drawing is ready', browserOptions, async (t) => {
+  const c = await withModel(t)
+  const page = await openPage(t, c)
+  const card = page.locator('article.model')
+  const button = page.locator('.toolbar').getByRole('button', { name: '导出', exact: true })
+  await card.locator('header').click()
+  assert.ok(await button.isDisabled())
+
+  await c.draw(c.wired.revision)
+  await card.locator('img').waitFor()
+  assert.ok(await button.isEnabled())
+  await button.click()
+  await page
+    .locator('.toast')
+    .getByText(/^已导出 /)
+    .waitFor()
+  assert.deepEqual(await readdir(c.out), ['sprite.fixture.png'])
+  assert.equal(PNG.sync.read(await readFile(join(c.out, 'sprite.fixture.png'))).width, 28)
+})
+
+test(
+  'the top export counts a model only when it has no ready tidy or pixelize child',
+  browserOptions,
+  async (t) => {
+    const c = await withModel(t)
+    const drawn = await c.draw(c.wired.revision)
+    const page = await openPage(t, c)
+    const top = (name) => page.locator('.top-right').getByRole('button', { name, exact: true })
+    await page.keyboard.press('Escape')
+    await top('导出全部 2 张').waitFor()
+
+    const tidy = await c.ui(c.graph(drawn.revision, [c.source, { ...c.tidy, input: c.model.id }, c.model]))
+    await ready(c, c.tidy.id, tidy)
+    await top('导出全部 1 张').waitFor()
+    await page.locator('article.model header').click()
+    await top('导出选中').waitFor()
+    await page.keyboard.press('Escape')
+    await top('导出全部 1 张').waitFor()
+
+    const pixelize = { kind: 'pixelize', id: 'pixel', input: c.model.id, x: 974, y: 0, w: 240 }
+    const wired = await c.ui(c.graph(tidy.revision, [c.source, c.tidy, c.model, pixelize]))
+    await ready(c, pixelize.id, wired)
+    await page.locator('article.pixelize img').waitFor()
+    await top('导出全部 2 张').waitFor()
+  },
+)
+
+test('both export controls count the same three selected card types', browserOptions, async (t) => {
+  const c = await withModel(t)
+  await c.draw(c.wired.revision)
+  const page = await openPage(t, c)
+  await page.locator('article.model img').waitFor()
+  await page.keyboard.press('Control+a')
+  await page.locator('article.node.selected').nth(2).waitFor()
+  await page.locator('.toolbar').getByRole('button', { name: '导出 3 张', exact: true }).waitFor()
+  await page.locator('.top-right').getByRole('button', { name: '导出选中 3 张', exact: true }).waitFor()
+})
+
 test(
   'my nodes UI saves, filters, selects local fallback and inspects coordinates',
   browserOptions,
@@ -1112,9 +1340,26 @@ test(
     await modal.getByRole('button', { name: '局部采纳' }).click()
     await modal.locator('select').nth(1).selectOption(c.tidy.id)
     const canvas = modal.locator('canvas')
+    const run = modal.getByRole('button', { name: '生成独立图片', exact: true })
+    const noRegion = modal.getByText('先在图上涂出区域', { exact: true })
+    await noRegion.waitFor()
+    assert.ok(await run.isDisabled())
     await canvas.click()
+    await modal.getByText('先打开左边的开关', { exact: true }).waitFor()
+    assert.ok(await run.isDisabled())
+    await modal.getByRole('button', { name: '清空选区' }).click()
+    await noRegion.waitFor()
     await modal.getByLabel('允许运行', { exact: false }).check()
-    await modal.getByText('生成独立图片').click()
+    const disabledWithoutRegion = await run.isDisabled()
+    await canvas.click()
+    assert.ok(await run.isEnabled())
+    await modal.getByRole('button', { name: '擦除选区', exact: true }).click()
+    await canvas.click()
+    await noRegion.waitFor()
+    assert.ok(await run.isDisabled())
+    await modal.getByRole('button', { name: '涂选', exact: true }).click()
+    await canvas.click()
+    await run.click()
     await page.locator('article.image img').nth(1).or(modal.locator('[role=alert]')).first().waitFor()
     assert.equal(
       await modal
@@ -1147,6 +1392,7 @@ test(
       id: state.flow.id,
     })
     assert.equal((await c.read()).views[result.id].image, result.asset)
+    assert.ok(disabledWithoutRegion, 'the run button must require a painted region even with consent')
   },
 )
 
@@ -1187,6 +1433,113 @@ test(
     await page.getByText('清理', { exact: true }).click()
     await page.getByText('已清理异色').waitFor()
     assert.equal(await badge.count(), 0)
+  },
+)
+
+test('a dock press between clicks breaks the double tap on an image card', browserOptions, async (t) => {
+  const c = await fixture(t)
+  const page = await openPage(t, c)
+  const image = page.locator('article.image img')
+  const importButton = page
+    .getByRole('navigation', { name: '添加节点' })
+    .getByRole('button', { name: '图片', exact: true })
+  const details = page.getByRole('dialog', { name: '图片详情' })
+  await image.hover()
+  const card = await image.boundingBox()
+  const button = await importButton.boundingBox()
+  const click = ({ x, y, width, height }) => page.mouse.click(x + width / 2, y + height / 2)
+
+  // Intercept the file picker so the button press does not move the camera or leave the page.
+  const chooser = page.waitForEvent('filechooser')
+  await click(card)
+  await click(button)
+  await click(card)
+  await chooser
+  assert.equal(await details.count(), 0)
+
+  await page.waitForTimeout(400)
+  await image.dblclick()
+  await details.waitFor()
+})
+
+test(
+  'renaming a flow on the canvas updates its title on the canvas and at home',
+  browserOptions,
+  async (t) => {
+    const c = await fixture(t)
+    const page = await openPage(t, c)
+    const title = page.getByRole('button', { name: '修改流程名称', exact: true })
+    const name = '重新命名的机甲'
+    await title.click()
+    const dialog = page.getByRole('dialog', { name: '修改流程名称' })
+    await dialog.getByRole('textbox', { name: '流程名称' }).fill(name)
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await title.getByText(name, { exact: true }).waitFor()
+    await page.getByRole('button', { name: '我的流程', exact: true }).click()
+    await page.locator('.flow-open').getByText(name, { exact: true }).waitFor()
+  },
+)
+
+test(
+  'the selected tidy card and its toolbar stay beside the panel after resize',
+  browserOptions,
+  async (t) => {
+    const c = await fixture(t)
+    const page = await openPage(t, c)
+    const card = page.locator('article.tidy')
+    await card.locator('header').click()
+    await page.locator('article.tidy.selected').waitFor()
+    const panel = page.getByRole('complementary', { name: '像素整理' })
+    await panel.waitFor()
+    await page.setViewportSize({ width: 660, height: 900 })
+    await page.waitForTimeout(340)
+
+    const selected = await page.locator('article.tidy.selected').boundingBox()
+    const parameters = await panel.boundingBox()
+    const tools = page.locator('.toolbar')
+    assert.ok(await tools.isVisible())
+    const toolbar = await tools.boundingBox()
+    assert.ok(
+      selected.x >= 0 &&
+        selected.y >= 0 &&
+        selected.y + selected.height <= 900 &&
+        selected.x + selected.width <= parameters.x,
+      JSON.stringify({ selected, parameters }),
+    )
+    const center = toolbar.x + toolbar.width / 2
+    assert.ok(
+      center >= selected.x && center <= selected.x + selected.width,
+      JSON.stringify({ selected, toolbar }),
+    )
+  },
+)
+
+test(
+  'canvas bars and the parameter panel fit without overlaps at responsive widths',
+  browserOptions,
+  async (t) => {
+    const c = await fixture(t)
+    const page = await openPage(t, c)
+    await page.locator('article.tidy header').click()
+    const controls = ['.brand', '.top-right', '.dock', '.view-tools', '.panel']
+    for (const width of [1280, 1189, 1000, 900, 660, 520, 375, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      const boxes = await Promise.all(controls.map((selector) => page.locator(selector).boundingBox()))
+      for (const [i, box] of boxes.entries()) {
+        const label = `${width}px ${controls[i]}`
+        assert.ok(box, `${label} should be present`)
+        assert.ok(box.x >= 0 && box.x + box.width <= width, `${label} overflows: ${JSON.stringify(box)}`)
+        for (const [j, other] of boxes.slice(0, i).entries()) {
+          assert.ok(
+            box.x + box.width <= other.x ||
+              other.x + other.width <= box.x ||
+              box.y + box.height <= other.y ||
+              other.y + other.height <= box.y,
+            `${label} overlaps ${controls[j]}: ${JSON.stringify({ box, other })}`,
+          )
+        }
+      }
+    }
   },
 )
 
@@ -1298,6 +1651,7 @@ test('pixel strokes stay local until save, discard or autosave', browserOptions,
   const page = await openPage(t, c)
   const action = (name) => page.getByRole('button', { name, exact: true }).click()
   const modal = page.getByRole('dialog', { name: '修像素' })
+  const leave = (name) => page.locator('.leave').getByRole('button', { name, exact: true }).click()
   const draw = () => modal.locator('.pixel-area').click()
   const edits = async () => (await c.read()).nodes.find((n) => n.id === c.tidy.id).edits
   let saves = 0
@@ -1313,15 +1667,15 @@ test('pixel strokes stay local until save, discard or autosave', browserOptions,
   assert.equal(prompt.type(), 'beforeunload')
   await prompt.dismiss()
   await action('返回画布')
-  await action('取消')
+  await leave('继续编辑')
   await page.keyboard.press('Escape')
-  await action('否')
+  await leave('不保存')
   assert.equal(saves, 0)
   assert.equal((await edits()).length, 0)
   await action('修像素')
   await draw()
   await page.goBack()
-  await action('是')
+  await leave('保存')
   await modal.waitFor({ state: 'hidden' })
   assert.equal((await edits()).length, 1)
   await action('设置')
@@ -1433,7 +1787,7 @@ test(
     await page.locator('.node.pixelize .pager').waitFor()
     assert.equal(fixtureService.hits(), 2)
     assert.ok(reqs.every((r) => r.width === 1024 && r.height === 1536 && r.prompt === '保留第三只眼'))
-    assert.match(await page.locator('.node.pixelize footer').innerText(), /44 × 22/)
+    await page.locator('.node.pixelize footer').getByText(/44 × 22/).waitFor()
     await form.getByLabel('模型服务', { exact: true }).selectOption('local')
     await form.getByText('本地实时预览').waitFor()
     assert.equal(fixtureService.hits(), 2)
